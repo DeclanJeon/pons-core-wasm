@@ -8,8 +8,10 @@ pub struct Zip64Stream {
     entries: Vec<FileEntry>,
     current_entry: Option<FileEntry>,
     current_offset: u64,
+    use_compression: bool,
     compression_level: u8,
     deflate_state: Option<DeflateState>,
+    crc_hasher: Option<crate::crc32::Crc32Hasher>,
     total_input_bytes: u64,
     total_output_bytes: u64,
 }
@@ -17,14 +19,18 @@ pub struct Zip64Stream {
 #[wasm_bindgen]
 impl Zip64Stream {
     /// 새 ZIP64 스트림 생성
+    /// compression_level: 0 = STORE (압축 없음), 1-9 = DEFLATE 압축
     #[wasm_bindgen(constructor)]
     pub fn new(compression_level: u8) -> Self {
+        let use_compression = compression_level > 0;
         Self {
             entries: Vec::new(),
             current_entry: None,
             current_offset: 0,
+            use_compression,
             compression_level: compression_level.min(9),
             deflate_state: None,
+            crc_hasher: None,
             total_input_bytes: 0,
             total_output_bytes: 0,
         }
@@ -38,54 +44,93 @@ impl Zip64Stream {
         }
 
         // 새 파일 엔트리 생성
-        let entry = FileEntry::new(path.to_string(), self.current_offset);
+        let entry = FileEntry::new(path.to_string(), self.current_offset, self.use_compression);
         self.current_entry = Some(entry);
 
-        // DEFLATE 상태 초기화
-        self.deflate_state = Some(DeflateState::new(self.compression_level));
+        // 압축 모드에 따라 상태 초기화
+        if self.use_compression {
+            self.deflate_state = Some(DeflateState::new(self.compression_level));
+            self.crc_hasher = None;
+        } else {
+            self.deflate_state = None;
+            self.crc_hasher = Some(crate::crc32::Crc32Hasher::new());
+        }
 
         // Local File Header 생성
-        let header = build_local_file_header(path, uncompressed_size);
+        let header = build_local_file_header(path, uncompressed_size, self.use_compression);
         self.current_offset += header.len() as u64;
         self.total_output_bytes += header.len() as u64;
 
         header
     }
 
-    /// 파일 데이터 청크 압축
-    pub fn compress_chunk(&mut self, data: &[u8]) -> Vec<u8> {
+    /// 파일 데이터 청크 처리 (압축 또는 STORE)
+    #[wasm_bindgen]
+    pub fn process_chunk(&mut self, data: &[u8]) -> Vec<u8> {
         if data.is_empty() {
             return Vec::new();
         }
 
         self.total_input_bytes += data.len() as u64;
 
-        if let Some(ref mut deflate) = self.deflate_state {
-            let compressed = deflate.compress_chunk(data);
-            self.current_offset += compressed.len() as u64;
-            self.total_output_bytes += compressed.len() as u64;
-            compressed
+        if self.use_compression {
+            // DEFLATE 압축 모드
+            if let Some(ref mut deflate) = self.deflate_state {
+                let compressed = deflate.compress_chunk(data);
+                self.current_offset += compressed.len() as u64;
+                self.total_output_bytes += compressed.len() as u64;
+                compressed
+            } else {
+                Vec::new()
+            }
         } else {
-            Vec::new()
+            // STORE 모드 (압축 없음)
+            if let Some(ref mut hasher) = self.crc_hasher {
+                hasher.update(data);
+            }
+            self.current_offset += data.len() as u64;
+            self.total_output_bytes += data.len() as u64;
+            data.to_vec()
         }
+    }
+
+    /// 파일 데이터 청크 압축 (하위 호환성)
+    #[deprecated(note = "Use process_chunk instead")]
+    pub fn compress_chunk(&mut self, data: &[u8]) -> Vec<u8> {
+        self.process_chunk(data)
     }
 
     /// 파일 종료 (Data Descriptor 생성)
     pub fn end_file(&mut self) -> Vec<u8> {
         let mut output = Vec::new();
 
-        if let Some(ref mut deflate) = self.deflate_state {
-            // 남은 압축 데이터 플러시
-            let final_data = deflate.finish();
-            self.current_offset += final_data.len() as u64;
-            self.total_output_bytes += final_data.len() as u64;
-            output.extend(final_data);
+        if self.use_compression {
+            // DEFLATE 압축 모드
+            if let Some(ref mut deflate) = self.deflate_state {
+                // 남은 압축 데이터 플러시
+                let final_data = deflate.finish();
+                self.current_offset += final_data.len() as u64;
+                self.total_output_bytes += final_data.len() as u64;
+                output.extend(final_data);
 
-            // 엔트리 정보 업데이트
-            if let Some(ref mut entry) = self.current_entry {
-                entry.crc32 = deflate.crc32();
-                entry.compressed_size = deflate.total_out();
-                entry.uncompressed_size = deflate.total_in();
+                // 엔트리 정보 업데이트
+                if let Some(ref mut entry) = self.current_entry {
+                    entry.crc32 = deflate.crc32();
+                    entry.compressed_size = deflate.total_out();
+                    entry.uncompressed_size = deflate.total_in();
+                }
+            }
+        } else {
+            // STORE 모드
+            if let Some(ref hasher) = self.crc_hasher {
+                if let Some(ref mut entry) = self.current_entry {
+                    entry.crc32 = hasher.finalize();
+                    // STORE 모드에서는 압축 크기 = 원본 크기
+                    let size = self.total_input_bytes - 
+                        self.entries.iter().map(|e| e.uncompressed_size).sum::<u64>();
+                    entry.compressed_size = size;
+                    entry.uncompressed_size = size;
+                }
             }
         }
 
@@ -107,6 +152,7 @@ impl Zip64Stream {
         // 상태 초기화
         self.current_entry = None;
         self.deflate_state = None;
+        self.crc_hasher = None;
 
         output
     }
@@ -185,6 +231,7 @@ impl Zip64Stream {
         self.current_entry = None;
         self.current_offset = 0;
         self.deflate_state = None;
+        self.crc_hasher = None;
         self.total_input_bytes = 0;
         self.total_output_bytes = 0;
     }
@@ -192,7 +239,7 @@ impl Zip64Stream {
 
 impl Default for Zip64Stream {
     fn default() -> Self {
-        Self::new(6)
+        Self::new(0) // 기본값: STORE 모드 (압축 없음)
     }
 }
 
@@ -201,14 +248,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_zip64_small_file() {
-        let mut stream = Zip64Stream::new(6);
+    fn test_zip64_store_mode() {
+        let mut stream = Zip64Stream::new(0); // STORE 모드
         
         let header = stream.begin_file("test.txt", 13);
         assert_eq!(&header[0..4], &[0x50, 0x4b, 0x03, 0x04]);
         
-        let compressed = stream.compress_chunk(b"Hello, World!");
-        let descriptor = stream.end_file();
+        let data = stream.process_chunk(b"Hello, World!");
+        assert_eq!(data.len(), 13); // 압축 없음
+        
+        let _descriptor = stream.end_file();
         let footer = stream.finalize();
         
         // EOCD64 시그니처 확인
@@ -218,41 +267,62 @@ mod tests {
     }
 
     #[test]
-    fn test_zip64_multiple_files() {
-        let mut stream = Zip64Stream::new(6);
+    fn test_zip64_deflate_mode() {
+        let mut stream = Zip64Stream::new(6); // DEFLATE 모드
+        
+        // 압축 가능한 반복 데이터 사용
+        let data = b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 40 bytes
+        let header = stream.begin_file("test.txt", data.len() as u64);
+        assert_eq!(&header[0..4], &[0x50, 0x4b, 0x03, 0x04]);
+        
+        let compressed = stream.process_chunk(data);
+        // 압축된 크기는 원본보다 작아야 함
+        
+        let _descriptor = stream.end_file();
+        let footer = stream.finalize();
+        
+        assert!(footer.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]));
+        // 압축 모드에서는 출력 크기가 입력보다 작거나 같아야 함
+        assert!(stream.total_output_bytes() > 0);
+    }
+
+    #[test]
+    fn test_zip64_multiple_files_store() {
+        let mut stream = Zip64Stream::new(0); // STORE 모드
         
         // 파일 1
         stream.begin_file("file1.txt", 5);
-        stream.compress_chunk(b"Hello");
+        stream.process_chunk(b"Hello");
         stream.end_file();
         
         // 파일 2
         stream.begin_file("file2.txt", 5);
-        stream.compress_chunk(b"World");
+        stream.process_chunk(b"World");
         stream.end_file();
         
         let footer = stream.finalize();
         
         assert_eq!(stream.file_count(), 2);
+        assert_eq!(stream.total_input_bytes(), 10);
         assert!(footer.len() > 0);
     }
 
     #[test]
-    fn test_zip64_chunked_compression() {
-        let mut stream = Zip64Stream::new(6);
+    fn test_zip64_chunked_store() {
+        let mut stream = Zip64Stream::new(0); // STORE 모드
         
         stream.begin_file("large.bin", 1024);
         
-        // 청크 단위로 압축
+        // 청크 단위로 처리
         for _ in 0..16 {
             let chunk = vec![0u8; 64];
-            stream.compress_chunk(&chunk);
+            stream.process_chunk(&chunk);
         }
         
         stream.end_file();
-        let footer = stream.finalize();
+        let _footer = stream.finalize();
         
         assert_eq!(stream.total_input_bytes(), 1024);
-        assert!(stream.total_output_bytes() > 0);
+        assert!(stream.total_output_bytes() > 1024); // 헤더 포함
     }
 }

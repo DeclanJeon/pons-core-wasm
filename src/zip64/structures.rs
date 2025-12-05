@@ -14,7 +14,7 @@ pub struct FileEntry {
 }
 
 impl FileEntry {
-    pub fn new(path: String, offset: u64) -> Self {
+    pub fn new(path: String, offset: u64, use_compression: bool) -> Self {
         let (time, date) = get_dos_datetime();
         Self {
             path,
@@ -22,7 +22,7 @@ impl FileEntry {
             compressed_size: 0,
             uncompressed_size: 0,
             crc32: 0,
-            compression_method: COMPRESSION_DEFLATE,
+            compression_method: if use_compression { COMPRESSION_DEFLATE } else { COMPRESSION_STORED },
             last_mod_time: time,
             last_mod_date: date,
         }
@@ -39,7 +39,7 @@ fn get_dos_datetime() -> (u16, u16) {
 }
 
 /// Local File Header 생성 (ZIP64)
-pub fn build_local_file_header(path: &str, uncompressed_size: u64) -> Vec<u8> {
+pub fn build_local_file_header(path: &str, uncompressed_size: u64, use_compression: bool) -> Vec<u8> {
     let path_bytes = path.as_bytes();
     let path_len = path_bytes.len() as u16;
     
@@ -51,12 +51,13 @@ pub fn build_local_file_header(path: &str, uncompressed_size: u64) -> Vec<u8> {
     let mut buf = vec![0u8; header_size];
     
     let (time, date) = get_dos_datetime();
+    let compression_method = if use_compression { COMPRESSION_DEFLATE } else { COMPRESSION_STORED };
     
     // Local File Header
     write_u32_le(&mut buf, 0, LOCAL_FILE_HEADER_SIGNATURE);
     write_u16_le(&mut buf, 4, VERSION_NEEDED_ZIP64);
     write_u16_le(&mut buf, 6, FLAG_DATA_DESCRIPTOR | FLAG_UTF8);
-    write_u16_le(&mut buf, 8, COMPRESSION_DEFLATE);
+    write_u16_le(&mut buf, 8, compression_method);
     write_u16_le(&mut buf, 10, time);
     write_u16_le(&mut buf, 12, date);
     write_u32_le(&mut buf, 14, 0); // CRC32 (Data Descriptor에서 설정)
