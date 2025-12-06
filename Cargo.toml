@@ -1,6 +1,6 @@
 [package]
 name = "pons-core-wasm"
-version = "0.2.9"
+version = "0.2.10"
 edition = "2021"
 description = "PonsWarp core modules compiled to WebAssembly - ZIP64 streaming compression support"
 license = "MIT"
