@@ -1,15 +1,18 @@
 {
   "name": "pons-core-wasm",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "version": "0.3.0",
+  "description": "PonsWarp core modules - Zero-Copy, ZIP64, FEC support",
+  "main": "pkg/pons_core_wasm.js",
+  "types": "pkg/pons_core_wasm.d.ts",
   "directories": {
     "doc": "docs"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "wasm-pack build --target web --release",
+    "build:simd": "RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --target web --release",
+    "test": "cargo test"
   },
-  "keywords": [],
+  "keywords": ["wasm", "webassembly", "zero-copy", "fec", "zip64"],
   "author": "",
-  "license": "ISC"
+  "license": "MIT"
 }

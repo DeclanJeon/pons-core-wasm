@@ -1,11 +1,11 @@
 [package]
 name = "pons-core-wasm"
-version = "0.2.10"
+version = "0.3.1"
 edition = "2021"
-description = "PonsWarp core modules compiled to WebAssembly - ZIP64 streaming compression support"
+description = "PonsWarp core modules compiled to WebAssembly - Zero-Copy, ZIP64, FEC support"
 license = "MIT"
 repository = "https://github.com/pons-warp/pons-core-wasm"
-keywords = ["wasm", "webassembly", "zip64", "compression", "streaming"]
+keywords = ["wasm", "webassembly", "zip64", "compression", "streaming", "fec"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -30,3 +30,5 @@ strip = true
 
 [profile.release.package."*"]
 opt-level = 3
+
+# SIMD 빌드 시 사용: RUSTFLAGS='-C target-feature=+simd128' wasm-pack build --target web

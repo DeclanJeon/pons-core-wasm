@@ -34,4 +34,7 @@ fi
 echo ""
 echo "✅ Build complete!"
 echo "📁 Output: pkg/"
+
+cd pkg && npm publish
+
 ls -lh pkg/*.wasm 2>/dev/null || true
