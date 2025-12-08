@@ -3,9 +3,19 @@ set -e
 
 echo "🦀 Building pons-core-wasm..."
 
+# SIMD 빌드 옵션
+SIMD_FLAGS=""
+FEATURES=""
+
+if [ "$ENABLE_SIMD" = "1" ]; then
+    echo "⚡ SIMD mode enabled"
+    SIMD_FLAGS="-C target-feature=+simd128"
+    FEATURES="--features simd"
+fi
+
 # 1. WASM 빌드 (wasm-pack)
 echo "📦 Running wasm-pack build..."
-wasm-pack build --target web --release --out-dir pkg
+RUSTFLAGS="$SIMD_FLAGS" wasm-pack build --target web --release --out-dir pkg $FEATURES
 
 # 2. wasm-opt 최적화 (Binaryen 필요)
 if command -v wasm-opt &> /dev/null; then
@@ -35,6 +45,14 @@ echo ""
 echo "✅ Build complete!"
 echo "📁 Output: pkg/"
 
-cd pkg && npm publish
+if [ "$ENABLE_SIMD" = "1" ]; then
+    echo "🚀 SIMD optimizations enabled"
+fi
 
 ls -lh pkg/*.wasm 2>/dev/null || true
+
+echo ""
+echo "📋 Usage:"
+echo "  Standard build: ./build.sh"
+echo "  SIMD build:     ENABLE_SIMD=1 ./build.sh"
+echo "  Publish:        cd pkg && npm publish"

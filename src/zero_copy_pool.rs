@@ -463,6 +463,11 @@ impl Default for ZeroCopyBatchPool {
 mod tests {
     use super::*;
 
+    /// 테스트용: 슬롯 ID로부터 버퍼 내 데이터 오프셋 계산
+    fn get_data_offset(slot_id: usize) -> usize {
+        slot_id * SLOT_SIZE + HEADER_SIZE
+    }
+
     #[test]
     fn test_acquire_commit_release() {
         let mut pool = ZeroCopyPacketPool::new();
@@ -471,11 +476,11 @@ mod tests {
         let slot_info = pool.acquire_slot();
         assert!(slot_info[0] >= 0);
         let slot_id = slot_info[0] as usize;
-        let data_ptr = slot_info[1] as usize;
         
-        // 데이터 쓰기 시뮬레이션
+        // 데이터 쓰기 시뮬레이션 (버퍼 내부 오프셋 사용)
         let test_data = b"Hello, Zero-Copy!";
-        pool.buffer[data_ptr..data_ptr + test_data.len()].copy_from_slice(test_data);
+        let data_offset = get_data_offset(slot_id);
+        pool.buffer[data_offset..data_offset + test_data.len()].copy_from_slice(test_data);
         
         // 커밋
         let packet_len = pool.commit_slot(slot_id, test_data.len());
@@ -497,9 +502,9 @@ mod tests {
         for i in 0..5 {
             let slot_info = pool.acquire_slot();
             let slot_id = slot_info[0] as usize;
-            let data_ptr = slot_info[1] as usize;
+            let data_offset = get_data_offset(slot_id);
             
-            pool.buffer[data_ptr] = i as u8;
+            pool.buffer[data_offset] = i as u8;
             pool.commit_slot(slot_id, 1);
             pool.release_slot(slot_id);
         }
@@ -553,10 +558,10 @@ mod tests {
         
         let slot_info = pool.acquire_slot();
         let slot_id = slot_info[0] as usize;
-        let data_ptr = slot_info[1] as usize;
         
         let test_data = b"CRC test data";
-        pool.buffer[data_ptr..data_ptr + test_data.len()].copy_from_slice(test_data);
+        let data_offset = get_data_offset(slot_id);
+        pool.buffer[data_offset..data_offset + test_data.len()].copy_from_slice(test_data);
         
         pool.commit_slot(slot_id, test_data.len());
         
