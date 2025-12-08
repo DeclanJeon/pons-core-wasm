@@ -276,6 +276,68 @@ impl CryptoSession {
         nonce
     }
 
+    /// 🚀 [신규] In-Place 암호화 (Zero-Copy 지원)
+    ///
+    /// WASM 메모리 내의 데이터를 직접 암호화하여 불필요한 할당과 복사를 제거합니다.
+    /// - buffer: 전체 패킷 버퍼 (헤더 공간 포함)
+    /// - data_offset: 데이터가 시작되는 오프셋
+    /// - data_len: 데이터 길이
+    ///
+    /// Returns: (nonce + tag)가 합쳐진 Vec<u8> 반환 (헤더 작성용)
+    pub fn encrypt_in_place(&mut self, buffer: &mut [u8], data_offset: usize, data_len: usize) -> Result<Vec<u8>, JsValue> {
+        let nonce = self.generate_nonce();
+        
+        // H = AES(K, 0^128)
+        let h_block = aes_encrypt_block(&[0u8; 16], &self.round_keys);
+        let h = u128::from_be_bytes(h_block);
+        
+        // Initial counter (J0)
+        let mut j0 = [0u8; 16];
+        j0[..12].copy_from_slice(&nonce);
+        j0[15] = 1;
+        
+        let mut counter = j0;
+        
+        // 1. Encrypt plaintext with CTR mode (In-Place)
+        // 슬라이스를 직접 수정하여 암호화 (복사 없음!)
+        let data_end = data_offset + data_len;
+        if data_end > buffer.len() {
+            return Err(JsValue::from_str("Buffer too small for data"));
+        }
+
+        let data_slice = &mut buffer[data_offset..data_end];
+        
+        // 청크 단위로 순회하며 XOR (CTR Mode)
+        for chunk in data_slice.chunks_mut(AES_BLOCK_SIZE) {
+            // Increment counter
+            let ctr_val = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
+            let new_ctr = ctr_val.wrapping_add(1);
+            counter[12..16].copy_from_slice(&new_ctr.to_be_bytes());
+            
+            let keystream = aes_encrypt_block(&counter, &self.round_keys);
+            
+            for j in 0..chunk.len() {
+                chunk[j] ^= keystream[j];
+            }
+        }
+        
+        // 2. Calculate GHASH (on ciphertext)
+        // 이미 data_slice는 암호화된 상태(ciphertext)임
+        let ghash_val = ghash(h, &[], &buffer[data_offset..data_end]); // AAD는 비어있음
+        
+        // 3. Calculate tag: E(K, J0) XOR GHASH
+        let e_j0 = aes_encrypt_block(&j0, &self.round_keys);
+        let e_j0_val = u128::from_be_bytes(e_j0);
+        let tag = (ghash_val ^ e_j0_val).to_be_bytes();
+        
+        // 결과: Nonce(12) + Tag(16) = 28 bytes 반환
+        let mut result = Vec::with_capacity(NONCE_SIZE + AUTH_TAG_SIZE);
+        result.extend_from_slice(&nonce);
+        result.extend_from_slice(&tag);
+        
+        Ok(result)
+    }
+
     /// AES-GCM 암호화
     fn aes_gcm_encrypt(&self, nonce: &[u8; NONCE_SIZE], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
         // H = AES(K, 0^128)

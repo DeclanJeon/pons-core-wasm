@@ -1,16 +1,24 @@
 use wasm_bindgen::prelude::*;
 use crate::crc32::calculate_crc32;
+use crate::crypto::{CryptoSession, CRYPTO_VERSION, flags};
 
-const HEADER_SIZE: usize = 22;
-const SLOT_SIZE: usize = 64 * 1024 + 128; // 64KB data + headers + margin
-const POOL_SLOTS: usize = 64;             // 4MB total pool
+// 🚀 상수 업데이트: 가변 오프셋 전략 적용
+const STANDARD_HEADER_SIZE: usize = 22;
+const ENCRYPTED_HEADER_SIZE_CONST: usize = 38; // 38 bytes
+// 둘 중 큰 값 (데이터 시작 위치 기준점)
+const MAX_HEADER_SIZE: usize = 38;
+const AUTH_TAG_SIZE: usize = 16;
 
-/// 슬롯 상태
+// 슬롯 크기: 64KB 데이터 + 헤더(38) + 태그(16) + 여유분
+const SLOT_SIZE: usize = 64 * 1024 + 128;
+const POOL_SLOTS: usize = 64;
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum SlotState {
     Free,
     Acquired,
-    Committed,
+    CommittedStandard,   // 일반 패킷
+    CommittedEncrypted,  // 암호화 패킷
 }
 
 /// Zero-Copy 패킷 풀
@@ -28,6 +36,8 @@ enum SlotState {
 pub struct ZeroCopyPacketPool {
     buffer: Vec<u8>,
     states: Vec<SlotState>,
+    // 🚀 패킷별 실제 시작 오프셋 저장 (가변 오프셋 지원용)
+    packet_starts: Vec<usize>,
     sequence: u32,
     total_bytes: u64,
     next_acquire: usize,
@@ -40,6 +50,7 @@ impl ZeroCopyPacketPool {
         Self {
             buffer: vec![0u8; SLOT_SIZE * POOL_SLOTS],
             states: vec![SlotState::Free; POOL_SLOTS],
+            packet_starts: vec![0; POOL_SLOTS],
             sequence: 0,
             total_bytes: 0,
             next_acquire: 0,
@@ -53,6 +64,7 @@ impl ZeroCopyPacketPool {
         Self {
             buffer: vec![0u8; SLOT_SIZE * slots],
             states: vec![SlotState::Free; slots],
+            packet_starts: vec![0; slots],
             sequence: 0,
             total_bytes: 0,
             next_acquire: 0,
@@ -60,15 +72,10 @@ impl ZeroCopyPacketPool {
     }
 
     /// 슬롯 획득 - JS가 데이터를 쓸 위치 반환
-    /// 
-    /// Returns: [slot_id, data_ptr, max_data_size]
-    /// - slot_id < 0: 풀이 가득 참
-    /// - data_ptr: WASM 메모리 내 데이터 시작 위치 (절대 주소)
-    /// - max_data_size: 쓸 수 있는 최대 바이트 수
+    /// 🚀 핵심: 항상 MAX_HEADER_SIZE(38) 뒤를 데이터 시작점으로 반환
     pub fn acquire_slot(&mut self) -> Vec<i32> {
         let slots_count = self.states.len();
         
-        // 링 버퍼 방식으로 빈 슬롯 탐색
         for _ in 0..slots_count {
             let slot_id = self.next_acquire;
             self.next_acquire = (self.next_acquire + 1) % slots_count;
@@ -77,8 +84,11 @@ impl ZeroCopyPacketPool {
                 self.states[slot_id] = SlotState::Acquired;
                 
                 let base_offset = slot_id * SLOT_SIZE;
-                let data_offset = base_offset + HEADER_SIZE;
-                let max_data = SLOT_SIZE - HEADER_SIZE - 16; // Auth tag 여유
+                // 항상 최대 헤더 크기만큼 띄우고 데이터 시작
+                let data_offset = base_offset + MAX_HEADER_SIZE;
+                
+                // 데이터 공간 = 슬롯 - 헤더영역 - 태그영역
+                let max_data = SLOT_SIZE - MAX_HEADER_SIZE - AUTH_TAG_SIZE;
                 
                 // WASM 선형 메모리 내 절대 주소 계산
                 let data_ptr = self.buffer.as_ptr() as usize + data_offset;
@@ -86,73 +96,88 @@ impl ZeroCopyPacketPool {
                 return vec![slot_id as i32, data_ptr as i32, max_data as i32];
             }
         }
-        
-        // 풀이 가득 참
         vec![-1, 0, 0]
     }
 
-    /// 슬롯 커밋 - 헤더 생성 및 CRC 계산 (In-place)
-    /// 
-    /// - slot_id: acquire_slot에서 받은 슬롯 ID
-    /// - data_len: JS가 실제로 쓴 데이터 길이
-    /// 
-    /// Returns: 전체 패킷 길이 (0이면 실패)
+    /// 일반(평문) 패킷 커밋
+    /// 🚀 22바이트 헤더를 [16..38] 구간에 작성하여 38부터 시작하는 데이터와 이어지게 함
+    /// (38 - 22 = 16)
     pub fn commit_slot(&mut self, slot_id: usize, data_len: usize) -> usize {
-        let slots_count = self.states.len();
-        
-        if slot_id >= slots_count {
-            return 0;
-        }
-        
-        if self.states[slot_id] != SlotState::Acquired {
-            return 0;
-        }
-        
-        // 데이터 길이 검증
-        let max_data_size = SLOT_SIZE - HEADER_SIZE - 16; // Auth tag 여유
-        if data_len > max_data_size {
-            self.states[slot_id] = SlotState::Free; // 실패 시 슬롯 해제
-            return 0;
-        }
+        if !self.validate_slot(slot_id, data_len) { return 0; }
         
         let base_ptr = slot_id * SLOT_SIZE;
-        
-        // 헤더 영역 경계 확인
-        if base_ptr + HEADER_SIZE > self.buffer.len() {
-            self.states[slot_id] = SlotState::Free;
-            return 0;
-        }
-        
-        let data_start = base_ptr + HEADER_SIZE;
+        // 일반 헤더 시작점: 16번 바이트
+        let header_start = base_ptr + (MAX_HEADER_SIZE - STANDARD_HEADER_SIZE);
+        let data_start = base_ptr + MAX_HEADER_SIZE;
         let data_end = data_start + data_len;
-        
-        // 버퍼 경계 확인
-        if data_end > self.buffer.len() {
-            self.states[slot_id] = SlotState::Free;
-            return 0;
-        }
-        
+
         // CRC32 계산
         let data_slice = &self.buffer[data_start..data_end];
         let checksum = calculate_crc32(data_slice);
         
-        // 헤더 작성 (Little Endian)
-        // [0-1] FileIndex (u16) - 기본값 0
-        self.buffer[base_ptr..base_ptr + 2].copy_from_slice(&0u16.to_le_bytes());
-        // [2-5] ChunkIndex (u32)
-        self.buffer[base_ptr + 2..base_ptr + 6].copy_from_slice(&self.sequence.to_le_bytes());
-        // [6-13] Offset (u64)
-        self.buffer[base_ptr + 6..base_ptr + 14].copy_from_slice(&self.total_bytes.to_le_bytes());
-        // [14-17] Length (u32)
-        self.buffer[base_ptr + 14..base_ptr + 18].copy_from_slice(&(data_len as u32).to_le_bytes());
-        // [18-21] Checksum (u32)
-        self.buffer[base_ptr + 18..base_ptr + 22].copy_from_slice(&checksum.to_le_bytes());
+        // 헤더 작성 (offset 16부터 작성)
+        self.buffer[header_start..header_start + 2].copy_from_slice(&0u16.to_le_bytes()); // FileIndex
+        self.buffer[header_start + 2..header_start + 6].copy_from_slice(&self.sequence.to_le_bytes());
+        self.buffer[header_start + 6..header_start + 14].copy_from_slice(&self.total_bytes.to_le_bytes());
+        self.buffer[header_start + 14..header_start + 18].copy_from_slice(&(data_len as u32).to_le_bytes());
+        self.buffer[header_start + 18..header_start + 22].copy_from_slice(&checksum.to_le_bytes());
         
-        self.sequence += 1;
-        self.total_bytes += data_len as u64;
-        self.states[slot_id] = SlotState::Committed;
+        // 상태 업데이트: header_start를 저장하여 나중에 get_packet_view에서 사용
+        self.update_state(slot_id, data_len, SlotState::CommittedStandard, header_start);
         
-        HEADER_SIZE + data_len
+        STANDARD_HEADER_SIZE + data_len
+    }
+
+    /// 🚀 [신규] 암호화 패킷 커밋
+    /// 🚀 38바이트 헤더를 [0..38] 구간에 작성하고 데이터는 In-Place 암호화 수행
+    pub fn commit_encrypted_slot(&mut self, slot_id: usize, data_len: usize, session: &mut CryptoSession) -> usize {
+        if !self.validate_slot(slot_id, data_len) { return 0; }
+
+        let base_ptr = slot_id * SLOT_SIZE;
+        let data_start = base_ptr + MAX_HEADER_SIZE; // 38번 바이트
+        
+        // 1. In-Place 암호화 수행
+        // 데이터 영역을 직접 암호화하고 Nonce와 Tag를 받아옴
+        let crypto_result = session.encrypt_in_place(&mut self.buffer, data_start, data_len);
+        
+        if let Ok(meta) = crypto_result {
+            // meta: [Nonce(12) | Tag(16)]
+            let nonce = &meta[..12];
+            let tag = &meta[12..];
+
+            // 2. Auth Tag 쓰기 (데이터 바로 뒤에 붙임)
+            let tag_start = data_start + data_len;
+            self.buffer[tag_start..tag_start + 16].copy_from_slice(tag);
+
+            // 3. Encrypted Header 작성 (offset 0부터 작성)
+            // [0] Version
+            self.buffer[base_ptr] = CRYPTO_VERSION;
+            // [1] Flags
+            self.buffer[base_ptr + 1] = flags::ENCRYPTED;
+            // [2-3] FileIndex
+            self.buffer[base_ptr + 2..base_ptr + 4].copy_from_slice(&0u16.to_le_bytes());
+            // [4-7] ChunkIndex
+            self.buffer[base_ptr + 4..base_ptr + 8].copy_from_slice(&self.sequence.to_le_bytes());
+            // [8-15] Offset
+            self.buffer[base_ptr + 8..base_ptr + 16].copy_from_slice(&self.total_bytes.to_le_bytes());
+            // [16-19] Plaintext Length
+            self.buffer[base_ptr + 16..base_ptr + 20].copy_from_slice(&(data_len as u32).to_le_bytes());
+            // [20-31] Nonce
+            self.buffer[base_ptr + 20..base_ptr + 32].copy_from_slice(nonce);
+            // [32-37] Reserved (Zero)
+            self.buffer[base_ptr + 32..base_ptr + 38].fill(0);
+
+            // 암호화된 전체 패킷 크기 = 헤더(38) + 데이터 + 태그(16)
+            let total_packet_len = ENCRYPTED_HEADER_SIZE_CONST + data_len + AUTH_TAG_SIZE;
+            
+            // 상태 업데이트: base_ptr(0번)을 시작점으로 저장
+            self.update_state(slot_id, data_len, SlotState::CommittedEncrypted, base_ptr);
+            return total_packet_len;
+        }
+
+        // 실패 시
+        self.states[slot_id] = SlotState::Free;
+        0
     }
 
     /// 파일 인덱스를 지정하여 슬롯 커밋
@@ -169,13 +194,13 @@ impl ZeroCopyPacketPool {
         }
         
         // 데이터 길이 검증
-        let max_data_size = SLOT_SIZE - HEADER_SIZE - 16; // Auth tag 여유
+        let max_data_size = SLOT_SIZE - STANDARD_HEADER_SIZE - 16; // Auth tag 여유
         if data_len > max_data_size {
             return 0;
         }
         
         let base_ptr = slot_id * SLOT_SIZE;
-        let data_start = base_ptr + HEADER_SIZE;
+        let data_start = base_ptr + STANDARD_HEADER_SIZE;
         let data_end = data_start + data_len;
         
         // 버퍼 경계 확인
@@ -194,57 +219,47 @@ impl ZeroCopyPacketPool {
         
         self.sequence += 1;
         self.total_bytes += data_len as u64;
-        self.states[slot_id] = SlotState::Committed;
+        self.states[slot_id] = SlotState::CommittedStandard;
         
-        HEADER_SIZE + data_len
+        STANDARD_HEADER_SIZE + data_len
     }
 
-    /// 패킷 뷰 획득 - WebRTC 전송용
-    ///
-    /// Returns: [ptr, len] (둘 다 0이면 실패)
-    /// ptr은 WASM 선형 메모리 내 절대 주소
+    /// 패킷 뷰 획득 (WebRTC 전송용)
+    /// 🚀 저장해둔 오프셋(packet_starts)을 사용하여 올바른 시작 지점 반환
     pub fn get_packet_view(&self, slot_id: usize) -> Vec<usize> {
-        let slots_count = self.states.len();
+        if slot_id >= self.states.len() { return vec![0, 0]; }
         
-        if slot_id >= slots_count {
+        let state = self.states[slot_id];
+        if state != SlotState::CommittedStandard && state != SlotState::CommittedEncrypted {
             return vec![0, 0];
         }
+
+        // commit 시 저장해둔 실제 시작 위치 사용
+        // Standard: buffer_start + 16
+        // Encrypted: buffer_start + 0
+        let start_ptr = self.buffer.as_ptr() as usize + self.packet_starts[slot_id];
         
-        if self.states[slot_id] != SlotState::Committed {
-            return vec![0, 0];
-        }
-        
-        let base_offset = slot_id * SLOT_SIZE;
-        
-        // 헤더 읽기 전 경계 확인
-        if base_offset + HEADER_SIZE > self.buffer.len() {
-            return vec![0, 0];
-        }
-        
-        let data_len = u32::from_le_bytes([
-            self.buffer[base_offset + 14],
-            self.buffer[base_offset + 15],
-            self.buffer[base_offset + 16],
-            self.buffer[base_offset + 17],
-        ]) as usize;
-        
-        let packet_len = HEADER_SIZE + data_len;
-        
-        // 패킷 전체 경계 확인
-        if base_offset + packet_len > self.buffer.len() {
-            return vec![0, 0];
-        }
-        
-        // 데이터 길이 합리성 검증
-        let max_data_size = SLOT_SIZE - HEADER_SIZE - 16;
-        if data_len > max_data_size {
-            return vec![0, 0];
-        }
-        
-        // WASM 선형 메모리 내 절대 주소 계산
-        let packet_ptr = self.buffer.as_ptr() as usize + base_offset;
-        
-        vec![packet_ptr, packet_len]
+        let packet_len = if state == SlotState::CommittedStandard {
+            // Standard Packet Length 계산
+            // 헤더 내 Length 필드 위치: 시작점 + 14
+            let len_offset = self.packet_starts[slot_id] + 14;
+            let data_len = u32::from_le_bytes([
+                self.buffer[len_offset], self.buffer[len_offset+1],
+                self.buffer[len_offset+2], self.buffer[len_offset+3]
+            ]) as usize;
+            STANDARD_HEADER_SIZE + data_len
+        } else {
+            // Encrypted Packet Length 계산
+            // 헤더 내 Plaintext Length 필드 위치: 시작점 + 16
+            let len_offset = self.packet_starts[slot_id] + 16;
+            let data_len = u32::from_le_bytes([
+                self.buffer[len_offset], self.buffer[len_offset+1],
+                self.buffer[len_offset+2], self.buffer[len_offset+3]
+            ]) as usize;
+            ENCRYPTED_HEADER_SIZE_CONST + data_len + AUTH_TAG_SIZE
+        };
+
+        vec![start_ptr, packet_len]
     }
 
     /// 슬롯 반환
@@ -281,7 +296,7 @@ impl ZeroCopyPacketPool {
 
     /// 커밋된 슬롯 수
     pub fn committed_slots(&self) -> usize {
-        self.states.iter().filter(|&&s| s == SlotState::Committed).count()
+        self.states.iter().filter(|&&s| s == SlotState::CommittedStandard || s == SlotState::CommittedEncrypted).count()
     }
 
     /// 전체 슬롯 수
@@ -296,12 +311,38 @@ impl ZeroCopyPacketPool {
 
     /// 헤더 크기 (바이트)
     pub fn header_size(&self) -> usize {
-        HEADER_SIZE
+        STANDARD_HEADER_SIZE
+    }
+
+    /// 내부 헬퍼: 슬롯 유효성 검사
+    fn validate_slot(&mut self, slot_id: usize, data_len: usize) -> bool {
+        if slot_id >= self.states.len() || self.states[slot_id] != SlotState::Acquired {
+            return false;
+        }
+        // 데이터 최대 크기 체크 (헤더 및 태그 공간 제외)
+        let max_data = SLOT_SIZE - MAX_HEADER_SIZE - AUTH_TAG_SIZE;
+        if data_len > max_data {
+            self.states[slot_id] = SlotState::Free; // Fail safe
+            return false;
+        }
+        true
+    }
+
+    /// 내부 헬퍼: 상태 및 오프셋 업데이트
+    fn update_state(&mut self, slot_id: usize, data_len: usize, state: SlotState, start_offset: usize) {
+        self.sequence += 1;
+        self.total_bytes += data_len as u64;
+        self.states[slot_id] = state;
+        // start_offset은 global pointer가 아니라 buffer 내부 offset이어야 함
+        // buffer.as_ptr() + start_offset 구조이므로, 상대적 offset만 저장
+        let base_ptr = slot_id * SLOT_SIZE;
+        self.packet_starts[slot_id] = start_offset - base_ptr;
     }
 
     /// 리셋 - 모든 상태 초기화
     pub fn reset(&mut self) {
         self.states.fill(SlotState::Free);
+        self.packet_starts.fill(0);
         self.sequence = 0;
         self.total_bytes = 0;
         self.next_acquire = 0;
@@ -465,7 +506,7 @@ mod tests {
 
     /// 테스트용: 슬롯 ID로부터 버퍼 내 데이터 오프셋 계산
     fn get_data_offset(slot_id: usize) -> usize {
-        slot_id * SLOT_SIZE + HEADER_SIZE
+        slot_id * SLOT_SIZE + STANDARD_HEADER_SIZE
     }
 
     #[test]
@@ -484,7 +525,7 @@ mod tests {
         
         // 커밋
         let packet_len = pool.commit_slot(slot_id, test_data.len());
-        assert_eq!(packet_len, HEADER_SIZE + test_data.len());
+        assert_eq!(packet_len, STANDARD_HEADER_SIZE + test_data.len());
         
         // 패킷 뷰 획득
         let view = pool.get_packet_view(slot_id);
