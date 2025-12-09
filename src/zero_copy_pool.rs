@@ -333,10 +333,8 @@ impl ZeroCopyPacketPool {
         self.sequence += 1;
         self.total_bytes += data_len as u64;
         self.states[slot_id] = state;
-        // start_offset은 global pointer가 아니라 buffer 내부 offset이어야 함
-        // buffer.as_ptr() + start_offset 구조이므로, 상대적 offset만 저장
-        let base_ptr = slot_id * SLOT_SIZE;
-        self.packet_starts[slot_id] = start_offset - base_ptr;
+        // start_offset은 이미 buffer 내부의 절대 offset이므로 그대로 저장
+        self.packet_starts[slot_id] = start_offset;
     }
 
     /// 리셋 - 모든 상태 초기화
