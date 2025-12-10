@@ -4,12 +4,16 @@
 //! - 키 유도: HKDF-SHA256
 //! - 암호화: AES-256-GCM (AEAD)
 //! - Nonce: 12 bytes (counter + random)
+//! - 병렬 암호화: 청크 단위 독립 암호화 (Web Worker 분산 처리)
+//! - SIMD 가속: wasm32-simd128 지원
 
 mod aes_gcm;
 mod kdf;
+mod parallel;
 
 pub use aes_gcm::*;
 pub use kdf::*;
+pub use parallel::*;
 
 use wasm_bindgen::prelude::*;
 
