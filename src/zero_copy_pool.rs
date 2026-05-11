@@ -1,11 +1,11 @@
-use wasm_bindgen::prelude::*;
 use crate::crc32::calculate_crc32;
-use crate::crypto::{CryptoSession, CRYPTO_VERSION, flags};
+use crate::crypto::{flags, CryptoSession, CRYPTO_VERSION};
+use wasm_bindgen::prelude::*;
 
 // 🚀 상수 업데이트: 가변 오프셋 전략 적용
 const STANDARD_HEADER_SIZE: usize = 22;
 const ENCRYPTED_HEADER_SIZE_CONST: usize = 38; // 38 bytes
-// 둘 중 큰 값 (데이터 시작 위치 기준점)
+                                               // 둘 중 큰 값 (데이터 시작 위치 기준점)
 const MAX_HEADER_SIZE: usize = 38;
 const AUTH_TAG_SIZE: usize = 16;
 
@@ -17,15 +17,15 @@ const POOL_SLOTS: usize = 64;
 enum SlotState {
     Free,
     Acquired,
-    CommittedStandard,   // 일반 패킷
-    CommittedEncrypted,  // 암호화 패킷
+    CommittedStandard,  // 일반 패킷
+    CommittedEncrypted, // 암호화 패킷
 }
 
 /// Zero-Copy 패킷 풀
-/// 
+///
 /// WASM 선형 메모리 내에서 사전 할당된 버퍼를 사용하여
 /// JS ↔ WASM 경계에서의 메모리 복사를 최소화합니다.
-/// 
+///
 /// ## 사용 흐름
 /// 1. `acquire_slot()` - 쓰기용 슬롯 획득
 /// 2. JS에서 WASM 메모리에 직접 데이터 쓰기
@@ -60,7 +60,7 @@ impl ZeroCopyPacketPool {
     /// 커스텀 슬롯 수로 풀 생성
     #[wasm_bindgen(js_name = withCapacity)]
     pub fn with_capacity(slot_count: usize) -> Self {
-        let slots = slot_count.max(1).min(256);
+        let slots = slot_count.clamp(1, 256);
         Self {
             buffer: vec![0u8; SLOT_SIZE * slots],
             states: vec![SlotState::Free; slots],
@@ -75,24 +75,24 @@ impl ZeroCopyPacketPool {
     /// 🚀 핵심: 항상 MAX_HEADER_SIZE(38) 뒤를 데이터 시작점으로 반환
     pub fn acquire_slot(&mut self) -> Vec<i32> {
         let slots_count = self.states.len();
-        
+
         for _ in 0..slots_count {
             let slot_id = self.next_acquire;
             self.next_acquire = (self.next_acquire + 1) % slots_count;
-            
+
             if self.states[slot_id] == SlotState::Free {
                 self.states[slot_id] = SlotState::Acquired;
-                
+
                 let base_offset = slot_id * SLOT_SIZE;
                 // 항상 최대 헤더 크기만큼 띄우고 데이터 시작
                 let data_offset = base_offset + MAX_HEADER_SIZE;
-                
+
                 // 데이터 공간 = 슬롯 - 헤더영역 - 태그영역
                 let max_data = SLOT_SIZE - MAX_HEADER_SIZE - AUTH_TAG_SIZE;
-                
+
                 // WASM 선형 메모리 내 절대 주소 계산
                 let data_ptr = self.buffer.as_ptr() as usize + data_offset;
-                
+
                 return vec![slot_id as i32, data_ptr as i32, max_data as i32];
             }
         }
@@ -103,8 +103,10 @@ impl ZeroCopyPacketPool {
     /// 🚀 22바이트 헤더를 [16..38] 구간에 작성하여 38부터 시작하는 데이터와 이어지게 함
     /// (38 - 22 = 16)
     pub fn commit_slot(&mut self, slot_id: usize, data_len: usize) -> usize {
-        if !self.validate_slot(slot_id, data_len) { return 0; }
-        
+        if !self.validate_slot(slot_id, data_len) {
+            return 0;
+        }
+
         let base_ptr = slot_id * SLOT_SIZE;
         // 일반 헤더 시작점: 16번 바이트
         let header_start = base_ptr + (MAX_HEADER_SIZE - STANDARD_HEADER_SIZE);
@@ -114,32 +116,47 @@ impl ZeroCopyPacketPool {
         // CRC32 계산
         let data_slice = &self.buffer[data_start..data_end];
         let checksum = calculate_crc32(data_slice);
-        
+
         // 헤더 작성 (offset 16부터 작성)
         self.buffer[header_start..header_start + 2].copy_from_slice(&0u16.to_le_bytes()); // FileIndex
-        self.buffer[header_start + 2..header_start + 6].copy_from_slice(&self.sequence.to_le_bytes());
-        self.buffer[header_start + 6..header_start + 14].copy_from_slice(&self.total_bytes.to_le_bytes());
-        self.buffer[header_start + 14..header_start + 18].copy_from_slice(&(data_len as u32).to_le_bytes());
+        self.buffer[header_start + 2..header_start + 6]
+            .copy_from_slice(&self.sequence.to_le_bytes());
+        self.buffer[header_start + 6..header_start + 14]
+            .copy_from_slice(&self.total_bytes.to_le_bytes());
+        self.buffer[header_start + 14..header_start + 18]
+            .copy_from_slice(&(data_len as u32).to_le_bytes());
         self.buffer[header_start + 18..header_start + 22].copy_from_slice(&checksum.to_le_bytes());
-        
+
         // 상태 업데이트: header_start를 저장하여 나중에 get_packet_view에서 사용
-        self.update_state(slot_id, data_len, SlotState::CommittedStandard, header_start);
-        
+        self.update_state(
+            slot_id,
+            data_len,
+            SlotState::CommittedStandard,
+            header_start,
+        );
+
         STANDARD_HEADER_SIZE + data_len
     }
 
     /// 🚀 [신규] 암호화 패킷 커밋
     /// 🚀 38바이트 헤더를 [0..38] 구간에 작성하고 데이터는 In-Place 암호화 수행
-    pub fn commit_encrypted_slot(&mut self, slot_id: usize, data_len: usize, session: &mut CryptoSession) -> usize {
-        if !self.validate_slot(slot_id, data_len) { return 0; }
+    pub fn commit_encrypted_slot(
+        &mut self,
+        slot_id: usize,
+        data_len: usize,
+        session: &mut CryptoSession,
+    ) -> usize {
+        if !self.validate_slot(slot_id, data_len) {
+            return 0;
+        }
 
         let base_ptr = slot_id * SLOT_SIZE;
         let data_start = base_ptr + MAX_HEADER_SIZE; // 38번 바이트
-        
+
         // 1. In-Place 암호화 수행
         // 데이터 영역을 직접 암호화하고 Nonce와 Tag를 받아옴
         let crypto_result = session.encrypt_in_place(&mut self.buffer, data_start, data_len);
-        
+
         if let Ok(meta) = crypto_result {
             // meta: [Nonce(12) | Tag(16)]
             let nonce = &meta[..12];
@@ -159,9 +176,11 @@ impl ZeroCopyPacketPool {
             // [4-7] ChunkIndex
             self.buffer[base_ptr + 4..base_ptr + 8].copy_from_slice(&self.sequence.to_le_bytes());
             // [8-15] Offset
-            self.buffer[base_ptr + 8..base_ptr + 16].copy_from_slice(&self.total_bytes.to_le_bytes());
+            self.buffer[base_ptr + 8..base_ptr + 16]
+                .copy_from_slice(&self.total_bytes.to_le_bytes());
             // [16-19] Plaintext Length
-            self.buffer[base_ptr + 16..base_ptr + 20].copy_from_slice(&(data_len as u32).to_le_bytes());
+            self.buffer[base_ptr + 16..base_ptr + 20]
+                .copy_from_slice(&(data_len as u32).to_le_bytes());
             // [20-31] Nonce
             self.buffer[base_ptr + 20..base_ptr + 32].copy_from_slice(nonce);
             // [32-37] Reserved (Zero)
@@ -169,7 +188,7 @@ impl ZeroCopyPacketPool {
 
             // 암호화된 전체 패킷 크기 = 헤더(38) + 데이터 + 태그(16)
             let total_packet_len = ENCRYPTED_HEADER_SIZE_CONST + data_len + AUTH_TAG_SIZE;
-            
+
             // 상태 업데이트: base_ptr(0번)을 시작점으로 저장
             self.update_state(slot_id, data_len, SlotState::CommittedEncrypted, base_ptr);
             return total_packet_len;
@@ -185,50 +204,59 @@ impl ZeroCopyPacketPool {
         &mut self,
         slot_id: usize,
         data_len: usize,
-        file_index: u16
+        file_index: u16,
     ) -> usize {
         let slots_count = self.states.len();
-        
+
         if slot_id >= slots_count || self.states[slot_id] != SlotState::Acquired {
             return 0;
         }
-        
+
         // 데이터 길이 검증
-        let max_data_size = SLOT_SIZE - STANDARD_HEADER_SIZE - 16; // Auth tag 여유
+        let max_data_size = SLOT_SIZE - MAX_HEADER_SIZE - AUTH_TAG_SIZE;
         if data_len > max_data_size {
             return 0;
         }
-        
+
         let base_ptr = slot_id * SLOT_SIZE;
-        let data_start = base_ptr + STANDARD_HEADER_SIZE;
+        let header_start = base_ptr + (MAX_HEADER_SIZE - STANDARD_HEADER_SIZE);
+        let data_start = base_ptr + MAX_HEADER_SIZE;
         let data_end = data_start + data_len;
-        
+
         // 버퍼 경계 확인
         if data_end > self.buffer.len() {
             return 0;
         }
-        
+
         let data_slice = &self.buffer[data_start..data_end];
         let checksum = calculate_crc32(data_slice);
-        
-        self.buffer[base_ptr..base_ptr + 2].copy_from_slice(&file_index.to_le_bytes());
-        self.buffer[base_ptr + 2..base_ptr + 6].copy_from_slice(&self.sequence.to_le_bytes());
-        self.buffer[base_ptr + 6..base_ptr + 14].copy_from_slice(&self.total_bytes.to_le_bytes());
-        self.buffer[base_ptr + 14..base_ptr + 18].copy_from_slice(&(data_len as u32).to_le_bytes());
-        self.buffer[base_ptr + 18..base_ptr + 22].copy_from_slice(&checksum.to_le_bytes());
-        
-        self.sequence += 1;
-        self.total_bytes += data_len as u64;
-        self.states[slot_id] = SlotState::CommittedStandard;
-        
+
+        self.buffer[header_start..header_start + 2].copy_from_slice(&file_index.to_le_bytes());
+        self.buffer[header_start + 2..header_start + 6]
+            .copy_from_slice(&self.sequence.to_le_bytes());
+        self.buffer[header_start + 6..header_start + 14]
+            .copy_from_slice(&self.total_bytes.to_le_bytes());
+        self.buffer[header_start + 14..header_start + 18]
+            .copy_from_slice(&(data_len as u32).to_le_bytes());
+        self.buffer[header_start + 18..header_start + 22].copy_from_slice(&checksum.to_le_bytes());
+
+        self.update_state(
+            slot_id,
+            data_len,
+            SlotState::CommittedStandard,
+            header_start,
+        );
+
         STANDARD_HEADER_SIZE + data_len
     }
 
     /// 패킷 뷰 획득 (WebRTC 전송용)
     /// 🚀 저장해둔 오프셋(packet_starts)을 사용하여 올바른 시작 지점 반환
     pub fn get_packet_view(&self, slot_id: usize) -> Vec<usize> {
-        if slot_id >= self.states.len() { return vec![0, 0]; }
-        
+        if slot_id >= self.states.len() {
+            return vec![0, 0];
+        }
+
         let state = self.states[slot_id];
         if state != SlotState::CommittedStandard && state != SlotState::CommittedEncrypted {
             return vec![0, 0];
@@ -238,14 +266,16 @@ impl ZeroCopyPacketPool {
         // Standard: buffer_start + 16
         // Encrypted: buffer_start + 0
         let start_ptr = self.buffer.as_ptr() as usize + self.packet_starts[slot_id];
-        
+
         let packet_len = if state == SlotState::CommittedStandard {
             // Standard Packet Length 계산
             // 헤더 내 Length 필드 위치: 시작점 + 14
             let len_offset = self.packet_starts[slot_id] + 14;
             let data_len = u32::from_le_bytes([
-                self.buffer[len_offset], self.buffer[len_offset+1],
-                self.buffer[len_offset+2], self.buffer[len_offset+3]
+                self.buffer[len_offset],
+                self.buffer[len_offset + 1],
+                self.buffer[len_offset + 2],
+                self.buffer[len_offset + 3],
             ]) as usize;
             STANDARD_HEADER_SIZE + data_len
         } else {
@@ -253,8 +283,10 @@ impl ZeroCopyPacketPool {
             // 헤더 내 Plaintext Length 필드 위치: 시작점 + 16
             let len_offset = self.packet_starts[slot_id] + 16;
             let data_len = u32::from_le_bytes([
-                self.buffer[len_offset], self.buffer[len_offset+1],
-                self.buffer[len_offset+2], self.buffer[len_offset+3]
+                self.buffer[len_offset],
+                self.buffer[len_offset + 1],
+                self.buffer[len_offset + 2],
+                self.buffer[len_offset + 3],
             ]) as usize;
             ENCRYPTED_HEADER_SIZE_CONST + data_len + AUTH_TAG_SIZE
         };
@@ -291,12 +323,18 @@ impl ZeroCopyPacketPool {
 
     /// 사용 가능한 슬롯 수
     pub fn available_slots(&self) -> usize {
-        self.states.iter().filter(|&&s| s == SlotState::Free).count()
+        self.states
+            .iter()
+            .filter(|&&s| s == SlotState::Free)
+            .count()
     }
 
     /// 커밋된 슬롯 수
     pub fn committed_slots(&self) -> usize {
-        self.states.iter().filter(|&&s| s == SlotState::CommittedStandard || s == SlotState::CommittedEncrypted).count()
+        self.states
+            .iter()
+            .filter(|&&s| s == SlotState::CommittedStandard || s == SlotState::CommittedEncrypted)
+            .count()
     }
 
     /// 전체 슬롯 수
@@ -329,7 +367,13 @@ impl ZeroCopyPacketPool {
     }
 
     /// 내부 헬퍼: 상태 및 오프셋 업데이트
-    fn update_state(&mut self, slot_id: usize, data_len: usize, state: SlotState, start_offset: usize) {
+    fn update_state(
+        &mut self,
+        slot_id: usize,
+        data_len: usize,
+        state: SlotState,
+        start_offset: usize,
+    ) {
         self.sequence += 1;
         self.total_bytes += data_len as u64;
         self.states[slot_id] = state;
@@ -357,13 +401,13 @@ impl ZeroCopyPacketPool {
     }
 
     #[wasm_bindgen(getter)]
-    pub fn sequence(&self) -> u32 { 
-        self.sequence 
+    pub fn sequence(&self) -> u32 {
+        self.sequence
     }
 
     #[wasm_bindgen(getter)]
-    pub fn total_bytes(&self) -> u64 { 
-        self.total_bytes 
+    pub fn total_bytes(&self) -> u64 {
+        self.total_bytes
     }
 }
 
@@ -372,7 +416,6 @@ impl Default for ZeroCopyPacketPool {
         Self::new()
     }
 }
-
 
 /// 배치 처리를 위한 슬롯 정보
 #[wasm_bindgen(getter_with_clone)]
@@ -391,7 +434,7 @@ pub struct CommitResult {
 }
 
 /// 배치 처리 지원 Zero-Copy 풀
-/// 
+///
 /// 여러 청크를 한 번에 처리하여 JS ↔ WASM 호출 오버헤드 감소
 #[wasm_bindgen]
 pub struct ZeroCopyBatchPool {
@@ -410,11 +453,11 @@ impl ZeroCopyBatchPool {
     }
 
     /// 여러 슬롯 일괄 획득
-    /// 
+    ///
     /// Returns: 획득한 슬롯 정보 배열 (flat: [slot_id, ptr, size, slot_id, ptr, size, ...])
     pub fn acquire_batch(&mut self, count: usize) -> Vec<i32> {
         let mut results = Vec::with_capacity(count * 3);
-        
+
         for _ in 0..count {
             let slot_info = self.inner.acquire_slot();
             if slot_info[0] < 0 {
@@ -423,26 +466,26 @@ impl ZeroCopyBatchPool {
             results.extend_from_slice(&slot_info);
             self.pending_slots.push(slot_info[0] as usize);
         }
-        
+
         results
     }
 
     /// 여러 슬롯 일괄 커밋
-    /// 
+    ///
     /// - data_lens: 각 슬롯의 데이터 길이 배열
-    /// 
+    ///
     /// Returns: 커밋 결과 배열 (flat: [slot_id, ptr, len, slot_id, ptr, len, ...])
     pub fn commit_batch(&mut self, data_lens: &[usize]) -> Vec<usize> {
         let mut results = Vec::with_capacity(data_lens.len() * 3);
-        
+
         for (i, &data_len) in data_lens.iter().enumerate() {
             if i >= self.pending_slots.len() {
                 break;
             }
-            
+
             let slot_id = self.pending_slots[i];
             let packet_len = self.inner.commit_slot(slot_id, data_len);
-            
+
             if packet_len > 0 {
                 let view = self.inner.get_packet_view(slot_id);
                 results.push(slot_id);
@@ -450,7 +493,7 @@ impl ZeroCopyBatchPool {
                 results.push(view[1]);
             }
         }
-        
+
         self.pending_slots.clear();
         results
     }
@@ -482,13 +525,13 @@ impl ZeroCopyBatchPool {
     }
 
     #[wasm_bindgen(getter)]
-    pub fn sequence(&self) -> u32 { 
-        self.inner.sequence() 
+    pub fn sequence(&self) -> u32 {
+        self.inner.sequence()
     }
 
     #[wasm_bindgen(getter)]
-    pub fn total_bytes(&self) -> u64 { 
-        self.inner.total_bytes() 
+    pub fn total_bytes(&self) -> u64 {
+        self.inner.total_bytes()
     }
 }
 
@@ -504,31 +547,31 @@ mod tests {
 
     /// 테스트용: 슬롯 ID로부터 버퍼 내 데이터 오프셋 계산
     fn get_data_offset(slot_id: usize) -> usize {
-        slot_id * SLOT_SIZE + STANDARD_HEADER_SIZE
+        slot_id * SLOT_SIZE + MAX_HEADER_SIZE
     }
 
     #[test]
     fn test_acquire_commit_release() {
         let mut pool = ZeroCopyPacketPool::new();
-        
+
         // 슬롯 획득
         let slot_info = pool.acquire_slot();
         assert!(slot_info[0] >= 0);
         let slot_id = slot_info[0] as usize;
-        
+
         // 데이터 쓰기 시뮬레이션 (버퍼 내부 오프셋 사용)
         let test_data = b"Hello, Zero-Copy!";
         let data_offset = get_data_offset(slot_id);
         pool.buffer[data_offset..data_offset + test_data.len()].copy_from_slice(test_data);
-        
+
         // 커밋
         let packet_len = pool.commit_slot(slot_id, test_data.len());
         assert_eq!(packet_len, STANDARD_HEADER_SIZE + test_data.len());
-        
+
         // 패킷 뷰 획득
         let view = pool.get_packet_view(slot_id);
         assert_eq!(view[1], packet_len);
-        
+
         // 슬롯 반환
         pool.release_slot(slot_id);
         assert_eq!(pool.available_slots(), POOL_SLOTS);
@@ -537,17 +580,17 @@ mod tests {
     #[test]
     fn test_sequence_increment() {
         let mut pool = ZeroCopyPacketPool::new();
-        
+
         for i in 0..5 {
             let slot_info = pool.acquire_slot();
             let slot_id = slot_info[0] as usize;
             let data_offset = get_data_offset(slot_id);
-            
+
             pool.buffer[data_offset] = i as u8;
             pool.commit_slot(slot_id, 1);
             pool.release_slot(slot_id);
         }
-        
+
         assert_eq!(pool.sequence(), 5);
         assert_eq!(pool.total_bytes(), 5);
     }
@@ -555,66 +598,126 @@ mod tests {
     #[test]
     fn test_pool_exhaustion() {
         let mut pool = ZeroCopyPacketPool::with_capacity(4);
-        
+
         // 모든 슬롯 획득
         for _ in 0..4 {
             let slot_info = pool.acquire_slot();
             assert!(slot_info[0] >= 0);
         }
-        
+
         // 풀 가득 참
         let slot_info = pool.acquire_slot();
         assert_eq!(slot_info[0], -1);
-        
+
         assert_eq!(pool.available_slots(), 0);
     }
 
     #[test]
     fn test_batch_operations() {
         let mut pool = ZeroCopyBatchPool::new();
-        
+
         // 배치 획득
         let slots = pool.acquire_batch(3);
         assert_eq!(slots.len(), 9); // 3 slots * 3 values
-        
+
         // 데이터 쓰기 시뮬레이션
         let data_lens = vec![100, 200, 150];
-        
+
         // 배치 커밋
         let results = pool.commit_batch(&data_lens);
         assert_eq!(results.len(), 9); // 3 results * 3 values
-        
+
         // 배치 반환
         let slot_ids: Vec<usize> = results.iter().step_by(3).copied().collect();
         pool.release_batch(&slot_ids);
-        
+
         assert_eq!(pool.available_slots(), 64);
     }
 
     #[test]
     fn test_crc_verification() {
         let mut pool = ZeroCopyPacketPool::new();
-        
+
         let slot_info = pool.acquire_slot();
         let slot_id = slot_info[0] as usize;
-        
+
         let test_data = b"CRC test data";
         let data_offset = get_data_offset(slot_id);
         pool.buffer[data_offset..data_offset + test_data.len()].copy_from_slice(test_data);
-        
+
         pool.commit_slot(slot_id, test_data.len());
-        
+
         // 헤더에서 CRC 추출
-        let base_ptr = slot_id * SLOT_SIZE;
+        let base_ptr = slot_id * SLOT_SIZE + (MAX_HEADER_SIZE - STANDARD_HEADER_SIZE);
         let stored_crc = u32::from_le_bytes([
             pool.buffer[base_ptr + 18],
             pool.buffer[base_ptr + 19],
             pool.buffer[base_ptr + 20],
             pool.buffer[base_ptr + 21],
         ]);
-        
+
         // 직접 계산한 CRC와 비교
         let expected_crc = calculate_crc32(test_data);
         assert_eq!(stored_crc, expected_crc);
+    }
+
+    #[test]
+    fn test_file_index_commit_uses_aligned_data_offset() {
+        let mut pool = ZeroCopyPacketPool::new();
+
+        let slot_info = pool.acquire_slot();
+        let slot_id = slot_info[0] as usize;
+
+        let test_data = b"file-index packet";
+        let data_offset = get_data_offset(slot_id);
+        pool.buffer[data_offset..data_offset + test_data.len()].copy_from_slice(test_data);
+
+        let packet_len = pool.commit_slot_with_file_index(slot_id, test_data.len(), 7);
+        assert_eq!(packet_len, STANDARD_HEADER_SIZE + test_data.len());
+
+        let view = pool.get_packet_view(slot_id);
+        let packet_offset = view[0] - pool.buffer.as_ptr() as usize;
+        let packet = &pool.buffer[packet_offset..packet_offset + packet_len];
+
+        assert_eq!(u16::from_le_bytes([packet[0], packet[1]]), 7);
+        assert_eq!(&packet[STANDARD_HEADER_SIZE..], test_data);
+    }
+
+    #[test]
+    fn test_encrypted_slot_roundtrip() {
+        let mut pool = ZeroCopyPacketPool::new();
+        let key = [7u8; 32];
+        let prefix = [3u8; 8];
+        let mut encrypt_session = CryptoSession::new(&key, &prefix).expect("encrypt session");
+        let decrypt_session = CryptoSession::new(&key, &prefix).expect("decrypt session");
+
+        let slot_info = pool.acquire_slot();
+        let slot_id = slot_info[0] as usize;
+
+        let test_data = b"encrypted zero-copy payload";
+        let data_offset = get_data_offset(slot_id);
+        pool.buffer[data_offset..data_offset + test_data.len()].copy_from_slice(test_data);
+
+        let packet_len = pool.commit_encrypted_slot(slot_id, test_data.len(), &mut encrypt_session);
+        assert_eq!(
+            packet_len,
+            ENCRYPTED_HEADER_SIZE_CONST + test_data.len() + AUTH_TAG_SIZE
+        );
+
+        let view = pool.get_packet_view(slot_id);
+        let packet_offset = view[0] - pool.buffer.as_ptr() as usize;
+        let packet = &pool.buffer[packet_offset..packet_offset + packet_len];
+
+        assert_eq!(packet[0], CRYPTO_VERSION);
+        assert_eq!(packet[1], flags::ENCRYPTED);
+        assert_eq!(
+            u32::from_le_bytes([packet[16], packet[17], packet[18], packet[19]]) as usize,
+            test_data.len()
+        );
+
+        let decrypted = decrypt_session
+            .decrypt_chunk(packet)
+            .expect("decrypt encrypted zero-copy packet");
+        assert_eq!(decrypted, test_data);
     }
 }

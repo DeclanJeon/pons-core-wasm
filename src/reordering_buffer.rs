@@ -8,7 +8,6 @@ const MAX_BUFFER_SIZE: usize = 128 * 1024 * 1024;
 /// 슬롯 메타데이터
 #[derive(Clone, Copy)]
 struct SlotMeta {
-    offset: u64,
     length: u32,
     timestamp: u32,
 }
@@ -59,7 +58,7 @@ impl Arena {
 }
 
 /// WASM 기반 Reordering Buffer
-/// 
+///
 /// 비순차적으로 도착하는 청크들을 순서대로 정렬하여 내보내는 버퍼.
 /// GC 오버헤드 없이 Arena 기반 메모리 관리로 고속 처리.
 #[wasm_bindgen]
@@ -90,7 +89,7 @@ impl WasmReorderingBuffer {
     }
 
     /// 청크 삽입 및 순차 데이터 반환
-    /// 
+    ///
     /// # Zero-Copy 전략
     /// 1. JS에서 WASM 메모리로 직접 복사 (1회)
     /// 2. 순차 청크는 즉시 반환 (복사 없음)
@@ -152,7 +151,6 @@ impl WasmReorderingBuffer {
 
         // 메타데이터 설정 및 데이터 복사
         let meta = SlotMeta {
-            offset,
             length: chunk.len() as u32,
             timestamp: Self::now(),
         };
@@ -164,13 +162,8 @@ impl WasmReorderingBuffer {
 
     /// 연속 청크 배출
     fn drain_into(&mut self, output: &mut Vec<u8>) {
-        loop {
+        while let Some((&first_offset, _)) = self.index.first_key_value() {
             // BTreeMap의 첫 번째 항목 확인
-            let first_offset = match self.index.first_key_value() {
-                Some((&offset, _)) => offset,
-                None => break,
-            };
-
             if first_offset != self.next_expected {
                 break;
             }

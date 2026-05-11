@@ -1,5 +1,5 @@
 //! Reed-Solomon FEC 구현
-//! 
+//!
 //! GF(2^8) 기반 Reed-Solomon 인코딩/디코딩
 //! - 데이터 샤드: 10개
 //! - 패리티 샤드: 4개 (40% 오버헤드)
@@ -61,6 +61,7 @@ fn gf_mul(a: u8, b: u8) -> u8 {
 }
 
 /// GF(2^8) 나눗셈
+#[cfg(test)]
 #[inline]
 fn gf_div(a: u8, b: u8) -> u8 {
     if a == 0 {
@@ -91,21 +92,20 @@ fn gf_inv(a: u8) -> u8 {
 /// Vandermonde 행렬 생성
 fn build_vandermonde_matrix(rows: usize, cols: usize) -> Vec<Vec<u8>> {
     let mut matrix = vec![vec![0u8; cols]; rows];
-    for r in 0..rows {
-        for c in 0..cols {
+    for (r, row) in matrix.iter_mut().enumerate().take(rows) {
+        for (c, cell) in row.iter_mut().enumerate().take(cols) {
             if r < cols {
                 // 단위 행렬 부분 (데이터 샤드)
-                matrix[r][c] = if r == c { 1 } else { 0 };
+                *cell = if r == c { 1 } else { 0 };
             } else {
                 // Vandermonde 부분 (패리티 샤드)
                 let exp = (r - cols) * c;
-                matrix[r][c] = if exp == 0 { 1 } else { GF_EXP[exp % 255] };
+                *cell = if exp == 0 { 1 } else { GF_EXP[exp % 255] };
             }
         }
     }
     matrix
 }
-
 
 /// Reed-Solomon 인코더
 #[wasm_bindgen]
@@ -146,10 +146,10 @@ impl ReedSolomonEncoder {
     }
 
     /// 데이터에서 패리티 샤드 생성
-    /// 
+    ///
     /// - data: 원본 데이터 (data_shards * shard_size 바이트)
     /// - shard_size: 각 샤드의 크기
-    /// 
+    ///
     /// Returns: 패리티 샤드들 (parity_shards * shard_size 바이트)
     pub fn encode(&self, data: &[u8], shard_size: usize) -> Result<Vec<u8>, JsValue> {
         let expected_size = self.data_shards * shard_size;
@@ -182,11 +182,11 @@ impl ReedSolomonEncoder {
     }
 
     /// 단일 블록 인코딩 (편의 메서드)
-    /// 
+    ///
     /// 데이터를 자동으로 패딩하고 샤드로 분할합니다.
     pub fn encode_block(&self, data: &[u8]) -> Result<Vec<u8>, JsValue> {
         // 샤드 크기 계산 (패딩 포함)
-        let shard_size = (data.len() + self.data_shards - 1) / self.data_shards;
+        let shard_size = data.len().div_ceil(self.data_shards);
         let padded_size = shard_size * self.data_shards;
 
         // 패딩된 데이터 생성
@@ -221,7 +221,6 @@ impl ReedSolomonEncoder {
     }
 }
 
-
 /// Reed-Solomon 디코더
 #[wasm_bindgen]
 pub struct ReedSolomonDecoder {
@@ -238,7 +237,11 @@ pub struct ReedSolomonDecoder {
 impl ReedSolomonDecoder {
     /// 새 디코더 생성
     #[wasm_bindgen(constructor)]
-    pub fn new(data_shards: usize, parity_shards: usize, shard_size: usize) -> Result<ReedSolomonDecoder, JsValue> {
+    pub fn new(
+        data_shards: usize,
+        parity_shards: usize,
+        shard_size: usize,
+    ) -> Result<ReedSolomonDecoder, JsValue> {
         if data_shards == 0 || parity_shards == 0 {
             return Err(JsValue::from_str("Shard counts must be positive"));
         }
@@ -261,7 +264,7 @@ impl ReedSolomonDecoder {
     }
 
     /// 샤드 수신
-    /// 
+    ///
     /// Returns: 복구 가능 여부 (data_shards 개 이상 수신 시 true)
     pub fn receive_shard(&mut self, index: usize, data: &[u8]) -> bool {
         if index >= self.total_shards {
@@ -289,6 +292,11 @@ impl ReedSolomonDecoder {
         self.received_count
     }
 
+    #[wasm_bindgen(getter)]
+    pub fn parity_shards(&self) -> usize {
+        self.parity_shards
+    }
+
     /// 누락된 샤드 인덱스 목록
     pub fn missing_indices(&self) -> Vec<usize> {
         self.received
@@ -300,7 +308,7 @@ impl ReedSolomonDecoder {
     }
 
     /// 데이터 복구
-    /// 
+    ///
     /// Returns: 복구된 원본 데이터 (data_shards * shard_size 바이트)
     pub fn reconstruct(&self) -> Result<Vec<u8>, JsValue> {
         if self.received_count < self.data_shards {
@@ -311,7 +319,8 @@ impl ReedSolomonDecoder {
         }
 
         // 수신된 샤드 인덱스 수집
-        let present_indices: Vec<usize> = self.received
+        let present_indices: Vec<usize> = self
+            .received
             .iter()
             .enumerate()
             .filter(|(_, s)| s.is_some())
@@ -348,7 +357,7 @@ impl ReedSolomonDecoder {
     /// 행렬 역변환 (가우스-조던 소거법)
     fn invert_matrix(&self, matrix: &mut [Vec<u8>]) -> Result<Vec<Vec<u8>>, JsValue> {
         let n = matrix.len();
-        
+
         // 단위 행렬로 초기화
         let mut inv: Vec<Vec<u8>> = (0..n)
             .map(|i| {
@@ -362,8 +371,8 @@ impl ReedSolomonDecoder {
         for col in 0..n {
             // 피벗 찾기
             let mut pivot_row = col;
-            for row in col + 1..n {
-                if matrix[row][col] != 0 {
+            for (row, matrix_row) in matrix.iter().enumerate().take(n).skip(col + 1) {
+                if matrix_row[col] != 0 {
                     pivot_row = row;
                     break;
                 }
@@ -409,9 +418,8 @@ impl ReedSolomonDecoder {
     }
 }
 
-
 /// 적응형 FEC 레벨 관리자
-/// 
+///
 /// 네트워크 상태에 따라 패리티 레벨을 동적으로 조정합니다.
 #[wasm_bindgen]
 pub struct AdaptiveFec {
@@ -450,7 +458,7 @@ impl AdaptiveFec {
     }
 
     /// 패킷 손실 보고
-    /// 
+    ///
     /// - total_sent: 전송한 총 패킷 수
     /// - lost: 손실된 패킷 수
     pub fn report_loss(&mut self, total_sent: usize, lost: usize) {
@@ -459,7 +467,7 @@ impl AdaptiveFec {
         }
 
         let current_loss = lost as f64 / total_sent as f64;
-        
+
         // 지수 가중 이동 평균
         self.loss_rate = self.alpha * current_loss + (1.0 - self.alpha) * self.loss_rate;
 
@@ -474,7 +482,7 @@ impl AdaptiveFec {
             self.max_parity
         } else if self.loss_rate > 0.02 {
             // 2-5% 손실: 높은 패리티
-            (self.min_parity + self.max_parity + 1) / 2
+            (self.min_parity + self.max_parity).div_ceil(2)
         } else if self.loss_rate > 0.005 {
             // 0.5-2% 손실: 중간 패리티
             self.min_parity + 1
@@ -537,13 +545,13 @@ mod tests {
         assert_eq!(gf_mul(5, 0), 0);
         assert_eq!(gf_mul(1, 5), 5);
         assert_eq!(gf_mul(5, 1), 5);
-        
+
         // 나눗셈 테스트
         let a = 42u8;
         let b = 7u8;
         let c = gf_mul(a, b);
         assert_eq!(gf_div(c, b), a);
-        
+
         // 역원 테스트
         for i in 1..=255u8 {
             let inv = gf_inv(i);
@@ -556,17 +564,17 @@ mod tests {
         let encoder = ReedSolomonEncoder::new(4, 2).unwrap();
         let shard_size = 16;
         let data: Vec<u8> = (0..64).collect(); // 4 shards * 16 bytes
-        
+
         let parity = encoder.encode(&data, shard_size).unwrap();
         assert_eq!(parity.len(), 2 * shard_size);
-        
+
         // 모든 샤드 수신
         let mut decoder = ReedSolomonDecoder::new(4, 2, shard_size).unwrap();
         for i in 0..4 {
             let shard = &data[i * shard_size..(i + 1) * shard_size];
             decoder.receive_shard(i, shard);
         }
-        
+
         assert!(decoder.can_reconstruct());
         let recovered = decoder.reconstruct().unwrap();
         assert_eq!(recovered, data);
@@ -577,18 +585,18 @@ mod tests {
         let encoder = ReedSolomonEncoder::new(4, 2).unwrap();
         let shard_size = 16;
         let data: Vec<u8> = (0..64).collect();
-        
+
         let parity = encoder.encode(&data, shard_size).unwrap();
-        
+
         // 2개 데이터 샤드 손실, 패리티로 복구
         let mut decoder = ReedSolomonDecoder::new(4, 2, shard_size).unwrap();
-        
+
         // 샤드 0, 1 손실 - 샤드 2, 3과 패리티 0, 1 사용
         decoder.receive_shard(2, &data[2 * shard_size..3 * shard_size]);
         decoder.receive_shard(3, &data[3 * shard_size..4 * shard_size]);
         decoder.receive_shard(4, &parity[0..shard_size]);
         decoder.receive_shard(5, &parity[shard_size..2 * shard_size]);
-        
+
         assert!(decoder.can_reconstruct());
         let recovered = decoder.reconstruct().unwrap();
         assert_eq!(recovered, data);
@@ -597,19 +605,19 @@ mod tests {
     #[test]
     fn test_adaptive_fec() {
         let mut fec = AdaptiveFec::new(10, 2, 6);
-        
+
         assert_eq!(fec.current_parity(), 2);
-        
+
         // 높은 손실률 보고
         fec.report_loss(100, 10); // 10% 손실
         assert!(fec.current_parity() > 2);
-        
+
         // 계속 높은 손실
         for _ in 0..10 {
             fec.report_loss(100, 10);
         }
         assert_eq!(fec.current_parity(), 6); // 최대치
-        
+
         // 손실 없음
         for _ in 0..20 {
             fec.report_loss(100, 0);

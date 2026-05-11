@@ -9,7 +9,6 @@ pub struct DeflateState {
     crc_hasher: Crc32Hasher,
     total_in: u64,
     total_out: u64,
-    level: u8,
     output_buffer: Vec<u8>,
 }
 
@@ -17,13 +16,12 @@ impl DeflateState {
     pub fn new(level: u8) -> Self {
         let level = level.min(9);
         let flags = create_comp_flags_from_zip_params(level as i32, -15, 0);
-        
+
         Self {
             compressor: CompressorOxide::new(flags),
             crc_hasher: Crc32Hasher::new(),
             total_in: 0,
             total_out: 0,
-            level,
             output_buffer: Vec::with_capacity(128 * 1024),
         }
     }
@@ -48,7 +46,8 @@ impl DeflateState {
         while in_pos < input.len() {
             // 버퍼 확장 필요시
             if out_pos >= self.output_buffer.len() - 512 {
-                self.output_buffer.resize(self.output_buffer.len() + 32 * 1024, 0);
+                self.output_buffer
+                    .resize(self.output_buffer.len() + 32 * 1024, 0);
             }
 
             let (status, bytes_in, bytes_out) = compress(
@@ -84,7 +83,8 @@ impl DeflateState {
 
         loop {
             if out_pos >= self.output_buffer.len() - 512 {
-                self.output_buffer.resize(self.output_buffer.len() + 4096, 0);
+                self.output_buffer
+                    .resize(self.output_buffer.len() + 4096, 0);
             }
 
             let (status, _, bytes_out) = compress(
@@ -118,14 +118,5 @@ impl DeflateState {
 
     pub fn total_out(&self) -> u64 {
         self.total_out
-    }
-
-    pub fn reset(&mut self) {
-        let flags = create_comp_flags_from_zip_params(self.level as i32, -15, 0);
-        self.compressor = CompressorOxide::new(flags);
-        self.crc_hasher.reset();
-        self.total_in = 0;
-        self.total_out = 0;
-        self.output_buffer.clear();
     }
 }

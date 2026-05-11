@@ -5,9 +5,9 @@
 //! - SIMD 가속 (wasm32-simd128 feature)
 //! - 파이프라인 병렬화
 
-use wasm_bindgen::prelude::*;
 use super::aes_gcm::CryptoSession;
 use super::{AUTH_TAG_SIZE, ENCRYPTED_HEADER_SIZE};
+use wasm_bindgen::prelude::*;
 
 /// 병렬 암호화 청크 크기 (64KB - AES-GCM 최적 크기)
 pub const PARALLEL_CHUNK_SIZE: usize = 64 * 1024;
@@ -39,9 +39,8 @@ pub struct ParallelDecryptResult {
     pub failed_chunk: Option<u32>,
 }
 
-
 /// 병렬 암호화 세션
-/// 
+///
 /// 대용량 데이터를 청크로 분할하여 병렬로 암호화합니다.
 /// AES-GCM은 CTR 모드 기반이므로 각 청크를 독립적으로 암호화할 수 있습니다.
 #[wasm_bindgen]
@@ -58,7 +57,10 @@ pub struct ParallelCryptoSession {
 impl ParallelCryptoSession {
     /// 새 병렬 암호화 세션 생성
     #[wasm_bindgen(constructor)]
-    pub fn new(master_key: &[u8], chunk_size: Option<usize>) -> Result<ParallelCryptoSession, JsValue> {
+    pub fn new(
+        master_key: &[u8],
+        chunk_size: Option<usize>,
+    ) -> Result<ParallelCryptoSession, JsValue> {
         if master_key.len() != 32 {
             return Err(JsValue::from_str("Master key must be 32 bytes"));
         }
@@ -74,14 +76,15 @@ impl ParallelCryptoSession {
     }
 
     /// 데이터를 청크로 분할하여 병렬 암호화
-    /// 
+    ///
     /// WASM 환경에서는 실제 스레드 병렬화가 제한적이므로,
     /// 청크별 독립 암호화 구조를 제공하여 Web Worker에서 분산 처리 가능하게 합니다.
     pub fn encrypt_parallel(&mut self, plaintext: &[u8]) -> Result<ParallelEncryptResult, JsValue> {
-        let chunk_count = (plaintext.len() + self.chunk_size - 1) / self.chunk_size;
-        
+        let chunk_count = plaintext.len().div_ceil(self.chunk_size);
+
         // 결과 버퍼 사전 할당
-        let estimated_size = chunk_count * (ENCRYPTED_HEADER_SIZE + self.chunk_size + AUTH_TAG_SIZE);
+        let estimated_size =
+            chunk_count * (ENCRYPTED_HEADER_SIZE + self.chunk_size + AUTH_TAG_SIZE);
         let mut chunks = Vec::with_capacity(estimated_size);
         let mut offsets = Vec::with_capacity(chunk_count);
         let mut sizes = Vec::with_capacity(chunk_count);
@@ -92,11 +95,11 @@ impl ParallelCryptoSession {
 
             // 청크별 고유 nonce 생성 (chunk_index 기반)
             let nonce = self.generate_chunk_nonce(i as u64);
-            
+
             // 청크별 세션으로 암호화
             let mut session = self.create_chunk_session(i as u64, &nonce)?;
             let encrypted = session.encrypt_chunk(chunk);
-            
+
             sizes.push(encrypted.len() as u32);
             chunks.extend_from_slice(&encrypted);
         }
@@ -111,9 +114,8 @@ impl ParallelCryptoSession {
         })
     }
 
-
     /// 단일 청크 암호화 (Web Worker 분산 처리용)
-    /// 
+    ///
     /// 각 Worker가 독립적으로 청크를 암호화할 수 있습니다.
     pub fn encrypt_single_chunk(
         &self,
@@ -147,11 +149,15 @@ impl ParallelCryptoSession {
     }
 
     /// 청크별 세션 생성
-    fn create_chunk_session(&self, chunk_index: u64, _nonce: &[u8; 12]) -> Result<CryptoSession, JsValue> {
+    fn create_chunk_session(
+        &self,
+        chunk_index: u64,
+        _nonce: &[u8; 12],
+    ) -> Result<CryptoSession, JsValue> {
         // 청크별 고유 prefix 생성
         let mut prefix = [0u8; 8];
         prefix[..8].copy_from_slice(&chunk_index.to_le_bytes());
-        
+
         CryptoSession::new(&self.master_key, &prefix)
     }
 
@@ -175,7 +181,6 @@ impl Drop for ParallelCryptoSession {
     }
 }
 
-
 // ============================================================================
 // SIMD 가속 유틸리티 (wasm32-simd128)
 // ============================================================================
@@ -191,7 +196,7 @@ pub mod simd {
             let va = v128_load(a.as_ptr() as *const v128);
             let vb = v128_load(b.as_ptr() as *const v128);
             let result = v128_xor(va, vb);
-            
+
             let mut out = [0u8; 16];
             v128_store(out.as_mut_ptr() as *mut v128, result);
             out
@@ -203,7 +208,7 @@ pub mod simd {
     pub fn xor_buffers_simd(dest: &mut [u8], src: &[u8]) {
         let len = dest.len().min(src.len());
         let chunks = len / 16;
-        
+
         unsafe {
             for i in 0..chunks {
                 let offset = i * 16;
@@ -213,7 +218,7 @@ pub mod simd {
                 v128_store(dest.as_mut_ptr().add(offset) as *mut v128, result);
             }
         }
-        
+
         // 나머지 바이트 처리
         for i in (chunks * 16)..len {
             dest[i] ^= src[i];
@@ -225,7 +230,7 @@ pub mod simd {
     pub fn copy_aligned_simd(dest: &mut [u8], src: &[u8]) {
         let len = dest.len().min(src.len());
         let chunks = len / 16;
-        
+
         unsafe {
             for i in 0..chunks {
                 let offset = i * 16;
@@ -233,7 +238,7 @@ pub mod simd {
                 v128_store(dest.as_mut_ptr().add(offset) as *mut v128, v);
             }
         }
-        
+
         // 나머지 바이트 처리
         for i in (chunks * 16)..len {
             dest[i] = src[i];
@@ -282,12 +287,12 @@ mod tests {
     fn test_parallel_encrypt_decrypt() {
         let key = [0x42u8; 32];
         let mut session = ParallelCryptoSession::new(&key, Some(1024)).unwrap();
-        
+
         // 테스트 데이터 (3KB - 3개 청크)
         let plaintext = vec![0xABu8; 3000];
-        
+
         let result = session.encrypt_parallel(&plaintext).unwrap();
-        
+
         assert_eq!(result.chunk_count, 3);
         assert_eq!(result.offsets.len(), 3);
         assert_eq!(result.sizes.len(), 3);
@@ -297,11 +302,11 @@ mod tests {
     fn test_single_chunk_roundtrip() {
         let key = [0x42u8; 32];
         let session = ParallelCryptoSession::new(&key, None).unwrap();
-        
+
         let plaintext = b"Hello, parallel encryption!";
         let encrypted = session.encrypt_single_chunk(0, plaintext).unwrap();
         let decrypted = session.decrypt_single_chunk(0, &encrypted).unwrap();
-        
+
         assert_eq!(decrypted, plaintext);
     }
 
@@ -310,7 +315,7 @@ mod tests {
         let a = [1u8; 16];
         let b = [2u8; 16];
         let result = simd::xor_blocks_simd(&a, &b);
-        
+
         for byte in result.iter() {
             assert_eq!(*byte, 3); // 1 XOR 2 = 3
         }

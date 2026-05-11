@@ -22,7 +22,11 @@ impl FileEntry {
             compressed_size: 0,
             uncompressed_size: 0,
             crc32: 0,
-            compression_method: if use_compression { COMPRESSION_DEFLATE } else { COMPRESSION_STORED },
+            compression_method: if use_compression {
+                COMPRESSION_DEFLATE
+            } else {
+                COMPRESSION_STORED
+            },
             last_mod_time: time,
             last_mod_date: date,
         }
@@ -33,26 +37,34 @@ impl FileEntry {
 fn get_dos_datetime() -> (u16, u16) {
     // 고정값 사용 (2024-12-05 12:00:00)
     // 실제로는 js_sys::Date를 사용할 수 있지만 단순화
-    let time: u16 = (12 << 11) | (0 << 5) | 0; // 12:00:00
+    let time: u16 = 12 << 11; // 12:00:00
     let date: u16 = ((2024 - 1980) << 9) | (12 << 5) | 5; // 2024-12-05
     (time, date)
 }
 
 /// Local File Header 생성 (ZIP64)
-pub fn build_local_file_header(path: &str, uncompressed_size: u64, use_compression: bool) -> Vec<u8> {
+pub fn build_local_file_header(
+    path: &str,
+    uncompressed_size: u64,
+    use_compression: bool,
+) -> Vec<u8> {
     let path_bytes = path.as_bytes();
     let path_len = path_bytes.len() as u16;
-    
+
     // ZIP64 Extra Field (uncompressed_size + compressed_size)
     let extra_field_data_size: u16 = 16; // 8 + 8 bytes
     let extra_field_size: u16 = 4 + extra_field_data_size; // header(4) + data
-    
+
     let header_size = 30 + path_len as usize + extra_field_size as usize;
     let mut buf = vec![0u8; header_size];
-    
+
     let (time, date) = get_dos_datetime();
-    let compression_method = if use_compression { COMPRESSION_DEFLATE } else { COMPRESSION_STORED };
-    
+    let compression_method = if use_compression {
+        COMPRESSION_DEFLATE
+    } else {
+        COMPRESSION_STORED
+    };
+
     // Local File Header
     write_u32_le(&mut buf, 0, LOCAL_FILE_HEADER_SIGNATURE);
     write_u16_le(&mut buf, 4, VERSION_NEEDED_ZIP64);
@@ -65,29 +77,29 @@ pub fn build_local_file_header(path: &str, uncompressed_size: u64, use_compressi
     write_u32_le(&mut buf, 22, ZIP64_MARKER_32); // Uncompressed size (ZIP64)
     write_u16_le(&mut buf, 26, path_len);
     write_u16_le(&mut buf, 28, extra_field_size);
-    
+
     // Filename
     buf[30..30 + path_len as usize].copy_from_slice(path_bytes);
-    
+
     // ZIP64 Extra Field
     let extra_offset = 30 + path_len as usize;
     write_u16_le(&mut buf, extra_offset, ZIP64_EXTRA_FIELD_ID);
     write_u16_le(&mut buf, extra_offset + 2, extra_field_data_size);
     write_u64_le(&mut buf, extra_offset + 4, uncompressed_size);
     write_u64_le(&mut buf, extra_offset + 12, 0); // Compressed size (unknown yet)
-    
+
     buf
 }
 
 /// ZIP64 Data Descriptor 생성
 pub fn build_data_descriptor(crc32: u32, compressed_size: u64, uncompressed_size: u64) -> Vec<u8> {
     let mut buf = vec![0u8; 24];
-    
+
     write_u32_le(&mut buf, 0, DATA_DESCRIPTOR_SIGNATURE);
     write_u32_le(&mut buf, 4, crc32);
     write_u64_le(&mut buf, 8, compressed_size);
     write_u64_le(&mut buf, 16, uncompressed_size);
-    
+
     buf
 }
 
@@ -95,14 +107,14 @@ pub fn build_data_descriptor(crc32: u32, compressed_size: u64, uncompressed_size
 pub fn build_central_dir_header(entry: &FileEntry) -> Vec<u8> {
     let path_bytes = entry.path.as_bytes();
     let path_len = path_bytes.len() as u16;
-    
+
     // ZIP64 Extra Field (uncompressed + compressed + offset)
     let extra_field_data_size: u16 = 24; // 8 + 8 + 8 bytes
     let extra_field_size: u16 = 4 + extra_field_data_size;
-    
+
     let header_size = 46 + path_len as usize + extra_field_size as usize;
     let mut buf = vec![0u8; header_size];
-    
+
     write_u32_le(&mut buf, 0, CENTRAL_DIR_HEADER_SIGNATURE);
     write_u16_le(&mut buf, 4, VERSION_MADE_BY);
     write_u16_le(&mut buf, 6, VERSION_NEEDED_ZIP64);
@@ -120,10 +132,10 @@ pub fn build_central_dir_header(entry: &FileEntry) -> Vec<u8> {
     write_u16_le(&mut buf, 36, 0); // Internal file attributes
     write_u32_le(&mut buf, 38, 0); // External file attributes
     write_u32_le(&mut buf, 42, ZIP64_MARKER_32); // Local header offset (ZIP64)
-    
+
     // Filename
     buf[46..46 + path_len as usize].copy_from_slice(path_bytes);
-    
+
     // ZIP64 Extra Field
     let extra_offset = 46 + path_len as usize;
     write_u16_le(&mut buf, extra_offset, ZIP64_EXTRA_FIELD_ID);
@@ -131,18 +143,14 @@ pub fn build_central_dir_header(entry: &FileEntry) -> Vec<u8> {
     write_u64_le(&mut buf, extra_offset + 4, entry.uncompressed_size);
     write_u64_le(&mut buf, extra_offset + 12, entry.compressed_size);
     write_u64_le(&mut buf, extra_offset + 20, entry.local_header_offset);
-    
+
     buf
 }
 
 /// ZIP64 End of Central Directory Record
-pub fn build_eocd64(
-    entry_count: u64,
-    central_dir_size: u64,
-    central_dir_offset: u64,
-) -> Vec<u8> {
+pub fn build_eocd64(entry_count: u64, central_dir_size: u64, central_dir_offset: u64) -> Vec<u8> {
     let mut buf = vec![0u8; 56];
-    
+
     write_u32_le(&mut buf, 0, EOCD64_SIGNATURE);
     write_u64_le(&mut buf, 4, 44); // Size of EOCD64 (excluding signature and this field)
     write_u16_le(&mut buf, 12, VERSION_MADE_BY);
@@ -153,31 +161,43 @@ pub fn build_eocd64(
     write_u64_le(&mut buf, 32, entry_count); // Total entries
     write_u64_le(&mut buf, 40, central_dir_size);
     write_u64_le(&mut buf, 48, central_dir_offset);
-    
+
     buf
 }
 
 /// ZIP64 End of Central Directory Locator
 pub fn build_eocd64_locator(eocd64_offset: u64) -> Vec<u8> {
     let mut buf = vec![0u8; 20];
-    
+
     write_u32_le(&mut buf, 0, EOCD64_LOCATOR_SIGNATURE);
     write_u32_le(&mut buf, 4, 0); // Disk with EOCD64
     write_u64_le(&mut buf, 8, eocd64_offset);
     write_u32_le(&mut buf, 16, 1); // Total disks
-    
+
     buf
 }
 
 /// End of Central Directory Record (표준)
 pub fn build_eocd(entry_count: u64, central_dir_size: u64, central_dir_offset: u64) -> Vec<u8> {
     let mut buf = vec![0u8; 22];
-    
+
     // ZIP64인 경우 마커 값 사용
-    let count_16 = if entry_count > 0xFFFF { ZIP64_MARKER_16 } else { entry_count as u16 };
-    let size_32 = if central_dir_size > 0xFFFFFFFF { ZIP64_MARKER_32 } else { central_dir_size as u32 };
-    let offset_32 = if central_dir_offset > 0xFFFFFFFF { ZIP64_MARKER_32 } else { central_dir_offset as u32 };
-    
+    let count_16 = if entry_count > 0xFFFF {
+        ZIP64_MARKER_16
+    } else {
+        entry_count as u16
+    };
+    let size_32 = if central_dir_size > 0xFFFFFFFF {
+        ZIP64_MARKER_32
+    } else {
+        central_dir_size as u32
+    };
+    let offset_32 = if central_dir_offset > 0xFFFFFFFF {
+        ZIP64_MARKER_32
+    } else {
+        central_dir_offset as u32
+    };
+
     write_u32_le(&mut buf, 0, EOCD_SIGNATURE);
     write_u16_le(&mut buf, 4, 0); // Disk number
     write_u16_le(&mut buf, 6, 0); // Disk with central directory
@@ -186,7 +206,7 @@ pub fn build_eocd(entry_count: u64, central_dir_size: u64, central_dir_offset: u
     write_u32_le(&mut buf, 12, size_32);
     write_u32_le(&mut buf, 16, offset_32);
     write_u16_le(&mut buf, 20, 0); // Comment length
-    
+
     buf
 }
 

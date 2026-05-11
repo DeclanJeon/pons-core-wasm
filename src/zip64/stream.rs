@@ -1,6 +1,6 @@
-use wasm_bindgen::prelude::*;
 use super::deflate::DeflateState;
 use super::structures::*;
+use wasm_bindgen::prelude::*;
 
 /// ZIP64 스트리밍 압축기
 #[wasm_bindgen]
@@ -95,7 +95,6 @@ impl Zip64Stream {
     }
 
     /// 파일 데이터 청크 압축 (하위 호환성)
-    #[deprecated(note = "Use process_chunk instead")]
     pub fn compress_chunk(&mut self, data: &[u8]) -> Vec<u8> {
         self.process_chunk(data)
     }
@@ -126,8 +125,12 @@ impl Zip64Stream {
                 if let Some(ref mut entry) = self.current_entry {
                     entry.crc32 = hasher.finalize();
                     // STORE 모드에서는 압축 크기 = 원본 크기
-                    let size = self.total_input_bytes - 
-                        self.entries.iter().map(|e| e.uncompressed_size).sum::<u64>();
+                    let size = self.total_input_bytes
+                        - self
+                            .entries
+                            .iter()
+                            .map(|e| e.uncompressed_size)
+                            .sum::<u64>();
                     entry.compressed_size = size;
                     entry.uncompressed_size = size;
                 }
@@ -136,11 +139,8 @@ impl Zip64Stream {
 
         // Data Descriptor 생성
         if let Some(ref entry) = self.current_entry {
-            let descriptor = build_data_descriptor(
-                entry.crc32,
-                entry.compressed_size,
-                entry.uncompressed_size,
-            );
+            let descriptor =
+                build_data_descriptor(entry.crc32, entry.compressed_size, entry.uncompressed_size);
             self.current_offset += descriptor.len() as u64;
             self.total_output_bytes += descriptor.len() as u64;
             output.extend(descriptor);
@@ -210,13 +210,19 @@ impl Zip64Stream {
     /// 현재 파일의 압축된 바이트 수
     #[wasm_bindgen(getter)]
     pub fn current_compressed_bytes(&self) -> u64 {
-        self.deflate_state.as_ref().map(|d| d.total_out()).unwrap_or(0)
+        self.deflate_state
+            .as_ref()
+            .map(|d| d.total_out())
+            .unwrap_or(0)
     }
 
     /// 현재 파일의 원본 바이트 수
     #[wasm_bindgen(getter)]
     pub fn current_uncompressed_bytes(&self) -> u64 {
-        self.deflate_state.as_ref().map(|d| d.total_in()).unwrap_or(0)
+        self.deflate_state
+            .as_ref()
+            .map(|d| d.total_in())
+            .unwrap_or(0)
     }
 
     /// 파일 개수
@@ -250,16 +256,16 @@ mod tests {
     #[test]
     fn test_zip64_store_mode() {
         let mut stream = Zip64Stream::new(0); // STORE 모드
-        
+
         let header = stream.begin_file("test.txt", 13);
         assert_eq!(&header[0..4], &[0x50, 0x4b, 0x03, 0x04]);
-        
+
         let data = stream.process_chunk(b"Hello, World!");
         assert_eq!(data.len(), 13); // 압축 없음
-        
+
         let _descriptor = stream.end_file();
         let footer = stream.finalize();
-        
+
         // EOCD64 시그니처 확인
         assert!(footer.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]));
         // EOCD 시그니처 확인
@@ -269,18 +275,18 @@ mod tests {
     #[test]
     fn test_zip64_deflate_mode() {
         let mut stream = Zip64Stream::new(6); // DEFLATE 모드
-        
+
         // 압축 가능한 반복 데이터 사용
         let data = b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 40 bytes
         let header = stream.begin_file("test.txt", data.len() as u64);
         assert_eq!(&header[0..4], &[0x50, 0x4b, 0x03, 0x04]);
-        
-        let compressed = stream.process_chunk(data);
+
+        let _compressed = stream.process_chunk(data);
         // 압축된 크기는 원본보다 작아야 함
-        
+
         let _descriptor = stream.end_file();
         let footer = stream.finalize();
-        
+
         assert!(footer.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]));
         // 압축 모드에서는 출력 크기가 입력보다 작거나 같아야 함
         assert!(stream.total_output_bytes() > 0);
@@ -289,39 +295,39 @@ mod tests {
     #[test]
     fn test_zip64_multiple_files_store() {
         let mut stream = Zip64Stream::new(0); // STORE 모드
-        
+
         // 파일 1
         stream.begin_file("file1.txt", 5);
         stream.process_chunk(b"Hello");
         stream.end_file();
-        
+
         // 파일 2
         stream.begin_file("file2.txt", 5);
         stream.process_chunk(b"World");
         stream.end_file();
-        
+
         let footer = stream.finalize();
-        
+
         assert_eq!(stream.file_count(), 2);
         assert_eq!(stream.total_input_bytes(), 10);
-        assert!(footer.len() > 0);
+        assert!(!footer.is_empty());
     }
 
     #[test]
     fn test_zip64_chunked_store() {
         let mut stream = Zip64Stream::new(0); // STORE 모드
-        
+
         stream.begin_file("large.bin", 1024);
-        
+
         // 청크 단위로 처리
         for _ in 0..16 {
             let chunk = vec![0u8; 64];
             stream.process_chunk(&chunk);
         }
-        
+
         stream.end_file();
         let _footer = stream.finalize();
-        
+
         assert_eq!(stream.total_input_bytes(), 1024);
         assert!(stream.total_output_bytes() > 1024); // 헤더 포함
     }

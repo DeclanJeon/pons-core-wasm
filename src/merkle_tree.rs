@@ -1,41 +1,39 @@
 //! Merkle Tree 무결성 검증
-//! 
+//!
 //! 대용량 파일의 부분 무결성 검증을 위한 Merkle Tree 구현
 //! - SHA-256 해시 사용
 //! - 청크 단위 검증 지원
 //! - 증명 경로 생성/검증
 
-use wasm_bindgen::prelude::*;
 use std::num::Wrapping;
+use wasm_bindgen::prelude::*;
 
 const HASH_SIZE: usize = 32;
 
 /// SHA-256 해시 계산
 fn sha256(data: &[u8]) -> [u8; HASH_SIZE] {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
-        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
-        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
-        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
-        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
-        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
     ];
 
     let mut h: [Wrapping<u32>; 8] = [
-        Wrapping(0x6a09e667), Wrapping(0xbb67ae85),
-        Wrapping(0x3c6ef372), Wrapping(0xa54ff53a),
-        Wrapping(0x510e527f), Wrapping(0x9b05688c),
-        Wrapping(0x1f83d9ab), Wrapping(0x5be0cd19),
+        Wrapping(0x6a09e667),
+        Wrapping(0xbb67ae85),
+        Wrapping(0x3c6ef372),
+        Wrapping(0xa54ff53a),
+        Wrapping(0x510e527f),
+        Wrapping(0x9b05688c),
+        Wrapping(0x1f83d9ab),
+        Wrapping(0x5be0cd19),
     ];
 
     let bit_len = (data.len() as u64) * 8;
@@ -53,12 +51,14 @@ fn sha256(data: &[u8]) -> [u8; HASH_SIZE] {
         }
 
         for i in 16..64 {
-            let s0 = (w[i-15].0.rotate_right(7)) ^ (w[i-15].0.rotate_right(18)) ^ (w[i-15].0 >> 3);
-            let s1 = (w[i-2].0.rotate_right(17)) ^ (w[i-2].0.rotate_right(19)) ^ (w[i-2].0 >> 10);
-            w[i] = w[i-16] + Wrapping(s0) + w[i-7] + Wrapping(s1);
+            let s0 =
+                (w[i - 15].0.rotate_right(7)) ^ (w[i - 15].0.rotate_right(18)) ^ (w[i - 15].0 >> 3);
+            let s1 =
+                (w[i - 2].0.rotate_right(17)) ^ (w[i - 2].0.rotate_right(19)) ^ (w[i - 2].0 >> 10);
+            w[i] = w[i - 16] + Wrapping(s0) + w[i - 7] + Wrapping(s1);
         }
 
-        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) = 
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
             (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
 
         for i in 0..64 {
@@ -69,17 +69,29 @@ fn sha256(data: &[u8]) -> [u8; HASH_SIZE] {
             let maj = (a.0 & b.0) ^ (a.0 & c.0) ^ (b.0 & c.0);
             let temp2 = Wrapping(s0) + Wrapping(maj);
 
-            hh = g; g = f; f = e; e = d + temp1;
-            d = c; c = b; b = a; a = temp1 + temp2;
+            hh = g;
+            g = f;
+            f = e;
+            e = d + temp1;
+            d = c;
+            c = b;
+            b = a;
+            a = temp1 + temp2;
         }
 
-        h[0] += a; h[1] += b; h[2] += c; h[3] += d;
-        h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+        h[0] += a;
+        h[1] += b;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+        h[5] += f;
+        h[6] += g;
+        h[7] += hh;
     }
 
     let mut result = [0u8; 32];
     for (i, val) in h.iter().enumerate() {
-        result[i*4..(i+1)*4].copy_from_slice(&val.0.to_be_bytes());
+        result[i * 4..(i + 1) * 4].copy_from_slice(&val.0.to_be_bytes());
     }
     result
 }
@@ -133,22 +145,22 @@ impl MerkleTree {
         }
 
         self.tree.clear();
-        
+
         // 리프 레벨
         let mut current_level = self.leaves.clone();
-        
+
         // 홀수 개면 마지막 노드 복제
         if current_level.len() % 2 == 1 {
             let last = *current_level.last().unwrap();
             current_level.push(last);
         }
-        
+
         self.tree.push(current_level.clone());
 
         // 상위 레벨 빌드
         while current_level.len() > 1 {
-            let mut next_level = Vec::with_capacity((current_level.len() + 1) / 2);
-            
+            let mut next_level = Vec::with_capacity(current_level.len().div_ceil(2));
+
             for pair in current_level.chunks(2) {
                 let hash = if pair.len() == 2 {
                     hash_pair(&pair[0], &pair[1])
@@ -157,13 +169,13 @@ impl MerkleTree {
                 };
                 next_level.push(hash);
             }
-            
+
             // 홀수 개면 마지막 노드 복제
             if next_level.len() > 1 && next_level.len() % 2 == 1 {
                 let last = *next_level.last().unwrap();
                 next_level.push(last);
             }
-            
+
             self.tree.push(next_level.clone());
             current_level = next_level;
         }
@@ -199,14 +211,18 @@ impl MerkleTree {
         let mut idx = index;
 
         for level in 0..self.tree.len() - 1 {
-            let sibling_idx = if idx % 2 == 0 { idx + 1 } else { idx - 1 };
-            
+            let sibling_idx = if idx.is_multiple_of(2) {
+                idx + 1
+            } else {
+                idx - 1
+            };
+
             if sibling_idx < self.tree[level].len() {
                 // is_left (1 byte) + hash (32 bytes)
-                proof.push(if idx % 2 == 0 { 0 } else { 1 });
+                proof.push(if idx.is_multiple_of(2) { 0 } else { 1 });
                 proof.extend_from_slice(&self.tree[level][sibling_idx]);
             }
-            
+
             idx /= 2;
         }
 
@@ -215,7 +231,7 @@ impl MerkleTree {
 
     /// 증명 검증
     pub fn verify_proof(root: &[u8], leaf_data: &[u8], _index: usize, proof: &[u8]) -> bool {
-        if root.len() != HASH_SIZE || proof.len() % (HASH_SIZE + 1) != 0 {
+        if root.len() != HASH_SIZE || !proof.len().is_multiple_of(HASH_SIZE + 1) {
             return false;
         }
 
@@ -296,14 +312,14 @@ mod tests {
     fn test_proof_verification() {
         let mut tree = MerkleTree::new();
         let chunks = [b"chunk1", b"chunk2", b"chunk3", b"chunk4"];
-        
+
         for chunk in &chunks {
             tree.add_chunk(*chunk);
         }
         tree.finalize();
 
         let root = tree.root();
-        
+
         // 각 청크에 대한 증명 검증
         for (i, chunk) in chunks.iter().enumerate() {
             let proof = tree.get_proof(i);
@@ -323,7 +339,7 @@ mod tests {
 
         // 원본 데이터로 검증 - 성공
         assert!(MerkleTree::verify_proof(&root, b"chunk1", 0, &proof));
-        
+
         // 변조된 데이터로 검증 - 실패
         assert!(!MerkleTree::verify_proof(&root, b"tampered", 0, &proof));
     }

@@ -1,12 +1,14 @@
 //! AES-256-GCM 암호화 모듈
-//! 
+//!
 //! 청크 단위 암호화/복호화를 제공합니다.
 //! - 키 크기: 256 bits
 //! - Nonce: 96 bits (12 bytes)
 //! - Auth Tag: 128 bits (16 bytes)
 
+use super::{
+    flags, EncryptedPacketHeader, AUTH_TAG_SIZE, CRYPTO_VERSION, ENCRYPTED_HEADER_SIZE, NONCE_SIZE,
+};
 use wasm_bindgen::prelude::*;
-use super::{NONCE_SIZE, AUTH_TAG_SIZE, ENCRYPTED_HEADER_SIZE, CRYPTO_VERSION, flags, EncryptedPacketHeader};
 
 /// AES 블록 크기
 const AES_BLOCK_SIZE: usize = 16;
@@ -35,13 +37,15 @@ const SBOX: [u8; 256] = [
 ];
 
 /// AES Round Constants
-const RCON: [u8; 11] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+const RCON: [u8; 11] = [
+    0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36,
+];
 
 /// GF(2^128) 곱셈용 테이블 (GHASH)
 fn gf_mult(x: u128, y: u128) -> u128 {
     let mut z: u128 = 0;
     let mut v = y;
-    
+
     for i in 0..128 {
         if (x >> (127 - i)) & 1 == 1 {
             z ^= v;
@@ -60,24 +64,22 @@ fn aes_key_expansion(key: &[u8; AES_KEY_SIZE]) -> [[u8; 16]; 15] {
     let mut round_keys = [[0u8; 16]; 15];
     let nk = 8; // AES-256: 8 words
     let nr = 14; // AES-256: 14 rounds
-    
+
     // 첫 8 words는 원본 키
     for i in 0..nk {
         for j in 0..4 {
             round_keys[i / 4][(i % 4) * 4 + j] = key[i * 4 + j];
         }
     }
-    
+
     let mut temp = [0u8; 4];
     for i in nk..(4 * (nr + 1)) {
         let prev_word_idx = i - 1;
         let prev_key_idx = prev_word_idx / 4;
         let prev_word_offset = (prev_word_idx % 4) * 4;
-        
-        for j in 0..4 {
-            temp[j] = round_keys[prev_key_idx][prev_word_offset + j];
-        }
-        
+
+        temp.copy_from_slice(&round_keys[prev_key_idx][prev_word_offset..prev_word_offset + 4]);
+
         if i % nk == 0 {
             // RotWord + SubWord + Rcon
             let t = temp[0];
@@ -91,59 +93,55 @@ fn aes_key_expansion(key: &[u8; AES_KEY_SIZE]) -> [[u8; 16]; 15] {
                 temp[j] = SBOX[temp[j] as usize];
             }
         }
-        
+
         let nk_back_idx = i - nk;
         let nk_back_key_idx = nk_back_idx / 4;
         let nk_back_offset = (nk_back_idx % 4) * 4;
-        
+
         let curr_key_idx = i / 4;
         let curr_offset = (i % 4) * 4;
-        
+
         for j in 0..4 {
-            round_keys[curr_key_idx][curr_offset + j] = 
+            round_keys[curr_key_idx][curr_offset + j] =
                 round_keys[nk_back_key_idx][nk_back_offset + j] ^ temp[j];
         }
     }
-    
+
     round_keys
 }
 
 /// AES 단일 블록 암호화
 fn aes_encrypt_block(block: &[u8; 16], round_keys: &[[u8; 16]; 15]) -> [u8; 16] {
     let mut state = *block;
-    
+
     // Initial round key addition
     for i in 0..16 {
         state[i] ^= round_keys[0][i];
     }
-    
+
     // Main rounds
-    for round in 1..14 {
+    for round_key in round_keys.iter().take(14).skip(1) {
         // SubBytes
         for i in 0..16 {
             state[i] = SBOX[state[i] as usize];
         }
-        
+
         // ShiftRows
         let tmp = state[1];
         state[1] = state[5];
         state[5] = state[9];
         state[9] = state[13];
         state[13] = tmp;
-        
-        let tmp = state[2];
-        state[2] = state[10];
-        state[10] = tmp;
-        let tmp = state[6];
-        state[6] = state[14];
-        state[14] = tmp;
-        
+
+        state.swap(2, 10);
+        state.swap(6, 14);
+
         let tmp = state[3];
         state[3] = state[15];
         state[15] = state[11];
         state[11] = state[7];
         state[7] = tmp;
-        
+
         // MixColumns
         for col in 0..4 {
             let i = col * 4;
@@ -151,58 +149,58 @@ fn aes_encrypt_block(block: &[u8; 16], round_keys: &[[u8; 16]; 15]) -> [u8; 16] 
             let b = state[i + 1];
             let c = state[i + 2];
             let d = state[i + 3];
-            
+
             let xtime = |x: u8| -> u8 {
-                if x & 0x80 != 0 { (x << 1) ^ 0x1b } else { x << 1 }
+                if x & 0x80 != 0 {
+                    (x << 1) ^ 0x1b
+                } else {
+                    x << 1
+                }
             };
-            
+
             state[i] = xtime(a) ^ xtime(b) ^ b ^ c ^ d;
             state[i + 1] = a ^ xtime(b) ^ xtime(c) ^ c ^ d;
             state[i + 2] = a ^ b ^ xtime(c) ^ xtime(d) ^ d;
             state[i + 3] = xtime(a) ^ a ^ b ^ c ^ xtime(d);
         }
-        
+
         // AddRoundKey
         for i in 0..16 {
-            state[i] ^= round_keys[round][i];
+            state[i] ^= round_key[i];
         }
     }
-    
+
     // Final round (no MixColumns)
     for i in 0..16 {
         state[i] = SBOX[state[i] as usize];
     }
-    
+
     let tmp = state[1];
     state[1] = state[5];
     state[5] = state[9];
     state[9] = state[13];
     state[13] = tmp;
-    
-    let tmp = state[2];
-    state[2] = state[10];
-    state[10] = tmp;
-    let tmp = state[6];
-    state[6] = state[14];
-    state[14] = tmp;
-    
+
+    state.swap(2, 10);
+    state.swap(6, 14);
+
     let tmp = state[3];
     state[3] = state[15];
     state[15] = state[11];
     state[11] = state[7];
     state[7] = tmp;
-    
+
     for i in 0..16 {
         state[i] ^= round_keys[14][i];
     }
-    
+
     state
 }
 
 /// GHASH 계산
 fn ghash(h: u128, aad: &[u8], ciphertext: &[u8]) -> u128 {
     let mut y: u128 = 0;
-    
+
     // Process AAD
     for chunk in aad.chunks(16) {
         let mut block = [0u8; 16];
@@ -210,7 +208,7 @@ fn ghash(h: u128, aad: &[u8], ciphertext: &[u8]) -> u128 {
         let x = u128::from_be_bytes(block);
         y = gf_mult(y ^ x, h);
     }
-    
+
     // Process ciphertext
     for chunk in ciphertext.chunks(16) {
         let mut block = [0u8; 16];
@@ -218,11 +216,11 @@ fn ghash(h: u128, aad: &[u8], ciphertext: &[u8]) -> u128 {
         let x = u128::from_be_bytes(block);
         y = gf_mult(y ^ x, h);
     }
-    
+
     // Length block
     let len_block = ((aad.len() as u128 * 8) << 64) | (ciphertext.len() as u128 * 8);
     y = gf_mult(y ^ len_block, h);
-    
+
     y
 }
 
@@ -246,14 +244,16 @@ impl CryptoSession {
             return Err(JsValue::from_str("Invalid key size: expected 32 bytes"));
         }
         if random_prefix.len() < 8 {
-            return Err(JsValue::from_str("Invalid random prefix: expected at least 8 bytes"));
+            return Err(JsValue::from_str(
+                "Invalid random prefix: expected at least 8 bytes",
+            ));
         }
 
         let mut key = [0u8; AES_KEY_SIZE];
         key.copy_from_slice(session_key);
-        
+
         let round_keys = aes_key_expansion(&key);
-        
+
         let mut prefix = [0u8; 8];
         prefix.copy_from_slice(&random_prefix[..8]);
 
@@ -284,20 +284,25 @@ impl CryptoSession {
     /// - data_len: 데이터 길이
     ///
     /// Returns: (nonce + tag)가 합쳐진 Vec<u8> 반환 (헤더 작성용)
-    pub fn encrypt_in_place(&mut self, buffer: &mut [u8], data_offset: usize, data_len: usize) -> Result<Vec<u8>, JsValue> {
+    pub fn encrypt_in_place(
+        &mut self,
+        buffer: &mut [u8],
+        data_offset: usize,
+        data_len: usize,
+    ) -> Result<Vec<u8>, JsValue> {
         let nonce = self.generate_nonce();
-        
+
         // H = AES(K, 0^128)
         let h_block = aes_encrypt_block(&[0u8; 16], &self.round_keys);
         let h = u128::from_be_bytes(h_block);
-        
+
         // Initial counter (J0)
         let mut j0 = [0u8; 16];
         j0[..12].copy_from_slice(&nonce);
         j0[15] = 1;
-        
+
         let mut counter = j0;
-        
+
         // 1. Encrypt plaintext with CTR mode (In-Place)
         // 슬라이스를 직접 수정하여 암호화 (복사 없음!)
         let data_end = data_offset + data_len;
@@ -306,35 +311,35 @@ impl CryptoSession {
         }
 
         let data_slice = &mut buffer[data_offset..data_end];
-        
+
         // 청크 단위로 순회하며 XOR (CTR Mode)
         for chunk in data_slice.chunks_mut(AES_BLOCK_SIZE) {
             // Increment counter
             let ctr_val = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
             let new_ctr = ctr_val.wrapping_add(1);
             counter[12..16].copy_from_slice(&new_ctr.to_be_bytes());
-            
+
             let keystream = aes_encrypt_block(&counter, &self.round_keys);
-            
+
             for j in 0..chunk.len() {
                 chunk[j] ^= keystream[j];
             }
         }
-        
+
         // 2. Calculate GHASH (on ciphertext)
         // 이미 data_slice는 암호화된 상태(ciphertext)임
         let ghash_val = ghash(h, &[], &buffer[data_offset..data_end]); // AAD는 비어있음
-        
+
         // 3. Calculate tag: E(K, J0) XOR GHASH
         let e_j0 = aes_encrypt_block(&j0, &self.round_keys);
         let e_j0_val = u128::from_be_bytes(e_j0);
         let tag = (ghash_val ^ e_j0_val).to_be_bytes();
-        
+
         // 결과: Nonce(12) + Tag(16) = 28 bytes 반환
         let mut result = Vec::with_capacity(NONCE_SIZE + AUTH_TAG_SIZE);
         result.extend_from_slice(&nonce);
         result.extend_from_slice(&tag);
-        
+
         Ok(result)
     }
 
@@ -343,93 +348,98 @@ impl CryptoSession {
         // H = AES(K, 0^128)
         let h_block = aes_encrypt_block(&[0u8; 16], &self.round_keys);
         let h = u128::from_be_bytes(h_block);
-        
+
         // Initial counter (J0)
         let mut j0 = [0u8; 16];
         j0[..12].copy_from_slice(nonce);
         j0[15] = 1;
-        
+
         // Encrypt plaintext with CTR mode
         let mut ciphertext = Vec::with_capacity(plaintext.len());
         let mut counter = j0;
-        
+
         for chunk in plaintext.chunks(AES_BLOCK_SIZE) {
             // Increment counter
             let ctr_val = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
             let new_ctr = ctr_val.wrapping_add(1);
             counter[12..16].copy_from_slice(&new_ctr.to_be_bytes());
-            
+
             let keystream = aes_encrypt_block(&counter, &self.round_keys);
-            
+
             for (i, &byte) in chunk.iter().enumerate() {
                 ciphertext.push(byte ^ keystream[i]);
             }
         }
-        
+
         // Calculate GHASH
         let ghash_val = ghash(h, aad, &ciphertext);
-        
+
         // Calculate tag: E(K, J0) XOR GHASH
         let e_j0 = aes_encrypt_block(&j0, &self.round_keys);
         let e_j0_val = u128::from_be_bytes(e_j0);
         let tag = (ghash_val ^ e_j0_val).to_be_bytes();
-        
+
         // Append tag
         ciphertext.extend_from_slice(&tag);
-        
+
         ciphertext
     }
 
     /// AES-GCM 복호화
-    fn aes_gcm_decrypt(&self, nonce: &[u8; NONCE_SIZE], ciphertext_with_tag: &[u8], aad: &[u8]) -> Result<Vec<u8>, JsValue> {
+    fn aes_gcm_decrypt(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        ciphertext_with_tag: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, JsValue> {
         if ciphertext_with_tag.len() < AUTH_TAG_SIZE {
             return Err(JsValue::from_str("Ciphertext too short"));
         }
-        
+
         let ciphertext_len = ciphertext_with_tag.len() - AUTH_TAG_SIZE;
         let ciphertext = &ciphertext_with_tag[..ciphertext_len];
         let received_tag = &ciphertext_with_tag[ciphertext_len..];
-        
+
         // H = AES(K, 0^128)
         let h_block = aes_encrypt_block(&[0u8; 16], &self.round_keys);
         let h = u128::from_be_bytes(h_block);
-        
+
         // Calculate expected tag
         let mut j0 = [0u8; 16];
         j0[..12].copy_from_slice(nonce);
         j0[15] = 1;
-        
+
         let ghash_val = ghash(h, aad, ciphertext);
         let e_j0 = aes_encrypt_block(&j0, &self.round_keys);
         let e_j0_val = u128::from_be_bytes(e_j0);
         let expected_tag = (ghash_val ^ e_j0_val).to_be_bytes();
-        
+
         // Constant-time tag comparison
         let mut diff = 0u8;
         for (a, b) in expected_tag.iter().zip(received_tag.iter()) {
             diff |= a ^ b;
         }
-        
+
         if diff != 0 {
             return Err(JsValue::from_str("Authentication failed"));
         }
-        
+
         // Decrypt with CTR mode
         let mut plaintext = Vec::with_capacity(ciphertext_len);
         let mut counter = j0;
-        
+
         for chunk in ciphertext.chunks(AES_BLOCK_SIZE) {
             let ctr_val = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
             let new_ctr = ctr_val.wrapping_add(1);
             counter[12..16].copy_from_slice(&new_ctr.to_be_bytes());
-            
+
             let keystream = aes_encrypt_block(&counter, &self.round_keys);
-            
+
             for (i, &byte) in chunk.iter().enumerate() {
                 plaintext.push(byte ^ keystream[i]);
             }
         }
-        
+
         Ok(plaintext)
     }
 
@@ -437,11 +447,11 @@ impl CryptoSession {
     pub fn encrypt_chunk(&mut self, plaintext: &[u8]) -> Vec<u8> {
         let nonce = self.generate_nonce();
         let ciphertext = self.aes_gcm_encrypt(&nonce, plaintext, &[]);
-        
+
         // 암호화된 패킷 생성
         let total_size = ENCRYPTED_HEADER_SIZE + ciphertext.len();
         let mut packet = vec![0u8; total_size];
-        
+
         // Header
         packet[0] = CRYPTO_VERSION;
         packet[1] = flags::ENCRYPTED;
@@ -451,13 +461,13 @@ impl CryptoSession {
         packet[16..20].copy_from_slice(&(plaintext.len() as u32).to_le_bytes());
         packet[20..32].copy_from_slice(&nonce);
         // [32..36] reserved
-        
+
         // Ciphertext + Tag
         packet[ENCRYPTED_HEADER_SIZE..].copy_from_slice(&ciphertext);
-        
+
         self.sequence += 1;
         self.total_bytes_encrypted += plaintext.len() as u64;
-        
+
         packet
     }
 
@@ -466,19 +476,19 @@ impl CryptoSession {
         if packet.len() < ENCRYPTED_HEADER_SIZE + AUTH_TAG_SIZE {
             return Err(JsValue::from_str("Packet too short"));
         }
-        
+
         let header = EncryptedPacketHeader::from_bytes(packet)
             .ok_or_else(|| JsValue::from_str("Invalid header"))?;
-        
+
         if !header.is_encrypted() {
             return Err(JsValue::from_str("Packet not encrypted"));
         }
-        
+
         let mut nonce = [0u8; NONCE_SIZE];
         nonce.copy_from_slice(&header.nonce[..NONCE_SIZE]);
-        
+
         let ciphertext_with_tag = &packet[ENCRYPTED_HEADER_SIZE..];
-        
+
         self.aes_gcm_decrypt(&nonce, ciphertext_with_tag, &[])
     }
 
@@ -519,67 +529,71 @@ impl CryptoSession {
         if packet.len() < ENCRYPTED_HEADER_SIZE + AUTH_TAG_SIZE {
             return Err("Packet too short");
         }
-        
-        let header = EncryptedPacketHeader::from_bytes(packet)
-            .ok_or("Invalid header")?;
-        
+
+        let header = EncryptedPacketHeader::from_bytes(packet).ok_or("Invalid header")?;
+
         if !header.is_encrypted() {
             return Err("Packet not encrypted");
         }
-        
+
         let mut nonce = [0u8; NONCE_SIZE];
         nonce.copy_from_slice(&header.nonce[..NONCE_SIZE]);
-        
+
         let ciphertext_with_tag = &packet[ENCRYPTED_HEADER_SIZE..];
-        
+
         self.aes_gcm_decrypt_test(&nonce, ciphertext_with_tag, &[])
     }
 
-    fn aes_gcm_decrypt_test(&self, nonce: &[u8; NONCE_SIZE], ciphertext_with_tag: &[u8], aad: &[u8]) -> Result<Vec<u8>, &'static str> {
+    fn aes_gcm_decrypt_test(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        ciphertext_with_tag: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
         if ciphertext_with_tag.len() < AUTH_TAG_SIZE {
             return Err("Ciphertext too short");
         }
-        
+
         let ciphertext_len = ciphertext_with_tag.len() - AUTH_TAG_SIZE;
         let ciphertext = &ciphertext_with_tag[..ciphertext_len];
         let received_tag = &ciphertext_with_tag[ciphertext_len..];
-        
+
         let h_block = aes_encrypt_block(&[0u8; 16], &self.round_keys);
         let h = u128::from_be_bytes(h_block);
-        
+
         let mut j0 = [0u8; 16];
         j0[..12].copy_from_slice(nonce);
         j0[15] = 1;
-        
+
         let ghash_val = ghash(h, aad, ciphertext);
         let e_j0 = aes_encrypt_block(&j0, &self.round_keys);
         let e_j0_val = u128::from_be_bytes(e_j0);
         let expected_tag = (ghash_val ^ e_j0_val).to_be_bytes();
-        
+
         let mut diff = 0u8;
         for (a, b) in expected_tag.iter().zip(received_tag.iter()) {
             diff |= a ^ b;
         }
-        
+
         if diff != 0 {
             return Err("Authentication failed");
         }
-        
+
         let mut plaintext = Vec::with_capacity(ciphertext_len);
         let mut counter = j0;
-        
+
         for chunk in ciphertext.chunks(AES_BLOCK_SIZE) {
             let ctr_val = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]]);
             let new_ctr = ctr_val.wrapping_add(1);
             counter[12..16].copy_from_slice(&new_ctr.to_be_bytes());
-            
+
             let keystream = aes_encrypt_block(&counter, &self.round_keys);
-            
+
             for (i, &byte) in chunk.iter().enumerate() {
                 plaintext.push(byte ^ keystream[i]);
             }
         }
-        
+
         Ok(plaintext)
     }
 
@@ -593,9 +607,9 @@ impl CryptoSession {
 
         let mut key = [0u8; AES_KEY_SIZE];
         key.copy_from_slice(session_key);
-        
+
         let round_keys = aes_key_expansion(&key);
-        
+
         let mut prefix = [0u8; 8];
         prefix.copy_from_slice(&random_prefix[..8]);
 
@@ -618,15 +632,15 @@ mod tests {
     fn test_encrypt_decrypt_roundtrip() {
         let key = [0x42u8; 32];
         let random_prefix = [0x12u8; 8];
-        
+
         let mut session = CryptoSession::new_test(&key, &random_prefix).unwrap();
-        
+
         let plaintext = b"Hello, PonsWarp E2E Encryption!";
         let packet = session.encrypt_chunk(plaintext);
-        
+
         let session2 = CryptoSession::new_test(&key, &random_prefix).unwrap();
         let decrypted = session2.decrypt_chunk_test(&packet).unwrap();
-        
+
         assert_eq!(decrypted, plaintext);
     }
 
@@ -634,18 +648,18 @@ mod tests {
     fn test_tampered_packet() {
         let key = [0x42u8; 32];
         let random_prefix = [0x12u8; 8];
-        
+
         let mut session = CryptoSession::new_test(&key, &random_prefix).unwrap();
-        
+
         let plaintext = b"Secret data";
         let mut packet = session.encrypt_chunk(plaintext);
-        
+
         // 데이터 변조
         packet[ENCRYPTED_HEADER_SIZE] ^= 0xFF;
-        
+
         let session2 = CryptoSession::new_test(&key, &random_prefix).unwrap();
         let result = session2.decrypt_chunk_test(&packet);
-        
+
         assert!(result.is_err());
     }
 
@@ -653,12 +667,12 @@ mod tests {
     fn test_sequence_increment() {
         let key = [0x42u8; 32];
         let random_prefix = [0x12u8; 8];
-        
+
         let mut session = CryptoSession::new_test(&key, &random_prefix).unwrap();
-        
+
         session.encrypt_chunk(b"chunk1");
         assert_eq!(session.sequence(), 1);
-        
+
         session.encrypt_chunk(b"chunk2");
         assert_eq!(session.sequence(), 2);
     }
