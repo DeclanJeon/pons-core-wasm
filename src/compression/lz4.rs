@@ -1,5 +1,5 @@
 //! LZ4 스타일 빠른 압축
-//! 
+//!
 //! Zstd 대신 WASM에 최적화된 경량 LZ4 구현
 //! - 압축 속도: ~400 MB/s
 //! - 해제 속도: ~1.5 GB/s
@@ -24,7 +24,9 @@ pub struct Lz4Compressor {
 impl Lz4Compressor {
     #[wasm_bindgen(constructor)]
     pub fn new(level: u8) -> Self {
-        Self { level: level.clamp(1, 12) }
+        Self {
+            level: level.clamp(1, 12),
+        }
     }
 
     /// 데이터 압축
@@ -34,10 +36,10 @@ impl Lz4Compressor {
         }
 
         let mut output = Vec::with_capacity(input.len() + 16);
-        
+
         // 원본 크기 저장 (4 bytes, little endian)
         output.extend_from_slice(&(input.len() as u32).to_le_bytes());
-        
+
         let mut hash_table = vec![0usize; HASH_SIZE];
         let mut pos = 0;
         let mut anchor = 0;
@@ -48,25 +50,31 @@ impl Lz4Compressor {
             hash_table[hash] = pos;
 
             // 매치 찾기
-            if ref_pos > 0 
-                && pos - ref_pos <= MAX_DISTANCE 
-                && input[ref_pos..].starts_with(&input[pos..pos + MIN_MATCH]) 
+            if ref_pos > 0
+                && pos - ref_pos <= MAX_DISTANCE
+                && input[ref_pos..].starts_with(&input[pos..pos + MIN_MATCH])
             {
                 // 리터럴 출력
                 let literal_len = pos - anchor;
-                
+
                 // 매치 길이 계산
                 let mut match_len = MIN_MATCH;
-                while pos + match_len < input.len() 
-                    && ref_pos + match_len < pos 
-                    && input[pos + match_len] == input[ref_pos + match_len] 
+                while pos + match_len < input.len()
+                    && ref_pos + match_len < pos
+                    && input[pos + match_len] == input[ref_pos + match_len]
                 {
                     match_len += 1;
                 }
 
                 // 토큰 출력
-                self.write_token(&mut output, literal_len, match_len, &input[anchor..pos], pos - ref_pos);
-                
+                self.write_token(
+                    &mut output,
+                    literal_len,
+                    match_len,
+                    &input[anchor..pos],
+                    pos - ref_pos,
+                );
+
                 pos += match_len;
                 anchor = pos;
             } else {
@@ -90,7 +98,7 @@ impl Lz4Compressor {
         }
 
         let original_size = u32::from_le_bytes([input[0], input[1], input[2], input[3]]) as usize;
-        
+
         if original_size == 0 {
             return Ok(Vec::new());
         }
@@ -170,7 +178,14 @@ impl Lz4Compressor {
         ((val.wrapping_mul(2654435761)) >> (32 - HASH_LOG)) as usize
     }
 
-    fn write_token(&self, output: &mut Vec<u8>, literal_len: usize, match_len: usize, literals: &[u8], offset: usize) {
+    fn write_token(
+        &self,
+        output: &mut Vec<u8>,
+        literal_len: usize,
+        match_len: usize,
+        literals: &[u8],
+        offset: usize,
+    ) {
         let lit_token = literal_len.min(15);
         let match_token = (match_len - MIN_MATCH).min(15);
         let token = ((lit_token << 4) | match_token) as u8;
@@ -241,10 +256,10 @@ mod tests {
     fn test_compress_decompress() {
         let compressor = Lz4Compressor::new(1);
         let original = b"Hello, World! Hello, World! Hello, World!";
-        
+
         let compressed = compressor.compress(original);
         let decompressed = compressor.decompress(&compressed).unwrap();
-        
+
         assert_eq!(decompressed, original);
         assert!(compressed.len() < original.len());
     }
@@ -261,10 +276,10 @@ mod tests {
     fn test_incompressible_data() {
         let compressor = Lz4Compressor::new(1);
         let original: Vec<u8> = (0..256).map(|i| i as u8).collect();
-        
+
         let compressed = compressor.compress(&original);
         let decompressed = compressor.decompress(&compressed).unwrap();
-        
+
         assert_eq!(decompressed, original);
     }
 }

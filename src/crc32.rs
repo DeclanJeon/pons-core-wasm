@@ -43,7 +43,8 @@ impl Crc32Hasher {
 
     pub fn update(&mut self, data: &[u8]) {
         for &byte in data {
-            self.state = CRC32_TABLE[((self.state ^ byte as u32) & 0xFF) as usize] ^ (self.state >> 8);
+            self.state =
+                CRC32_TABLE[((self.state ^ byte as u32) & 0xFF) as usize] ^ (self.state >> 8);
         }
     }
 

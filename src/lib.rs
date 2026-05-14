@@ -1,28 +1,28 @@
-mod crc32;
-mod packet;
+mod benchmark;
 mod chunk_pool;
+pub mod compression;
+mod crc32;
+pub mod crypto;
+pub mod fec;
+mod file_signature;
+mod merkle_tree;
+mod packet;
 mod reordering_buffer;
 mod zero_copy_pool;
-mod benchmark;
-mod merkle_tree;
-mod file_signature;
-pub mod crypto;
 pub mod zip64;
-pub mod fec;
-pub mod compression;
 
-pub use crc32::*;
-pub use packet::*;
+pub use benchmark::*;
 pub use chunk_pool::*;
+pub use compression::*;
+pub use crc32::*;
+pub use crypto::*;
+pub use fec::*;
+pub use file_signature::*;
+pub use merkle_tree::*;
+pub use packet::*;
 pub use reordering_buffer::*;
 pub use zero_copy_pool::*;
-pub use benchmark::*;
-pub use crypto::*;
 pub use zip64::Zip64Stream;
-pub use fec::*;
-pub use merkle_tree::*;
-pub use file_signature::*;
-pub use compression::*;
 
 use wasm_bindgen::prelude::*;
 

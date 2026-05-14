@@ -1,5 +1,5 @@
 //! PonsWarp E2E 암호화 모듈
-//! 
+//!
 //! AES-256-GCM 기반 종단간 암호화를 제공합니다.
 //! - 키 유도: HKDF-SHA256
 //! - 암호화: AES-256-GCM (AEAD)
@@ -52,7 +52,7 @@ impl EncryptedPacketHeader {
     /// 헤더를 바이트로 직렬화
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = vec![0u8; ENCRYPTED_HEADER_SIZE];
-        
+
         bytes[0] = self.version;
         bytes[1] = self.flags;
         bytes[2..4].copy_from_slice(&self.file_index.to_le_bytes());
@@ -61,7 +61,7 @@ impl EncryptedPacketHeader {
         bytes[16..20].copy_from_slice(&self.plaintext_length.to_le_bytes());
         bytes[20..32].copy_from_slice(&self.nonce[..NONCE_SIZE]);
         // [32..36] reserved
-        
+
         bytes
     }
 
@@ -82,8 +82,7 @@ impl EncryptedPacketHeader {
             file_index: u16::from_le_bytes([data[2], data[3]]),
             chunk_index: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
             offset: u64::from_le_bytes([
-                data[8], data[9], data[10], data[11],
-                data[12], data[13], data[14], data[15],
+                data[8], data[9], data[10], data[11], data[12], data[13], data[14], data[15],
             ]),
             plaintext_length: u32::from_le_bytes([data[16], data[17], data[18], data[19]]),
             nonce: data[20..32].to_vec(),

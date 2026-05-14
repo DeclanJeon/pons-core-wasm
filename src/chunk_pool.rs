@@ -19,7 +19,9 @@ impl ChunkPool {
     }
 
     pub fn acquire(&mut self) -> Vec<u8> {
-        self.pool.pop().unwrap_or_else(|| vec![0u8; self.chunk_size])
+        self.pool
+            .pop()
+            .unwrap_or_else(|| vec![0u8; self.chunk_size])
     }
 
     pub fn release(&mut self, mut buffer: Vec<u8>) {
@@ -58,16 +60,16 @@ mod tests {
     #[test]
     fn test_acquire_release() {
         let mut pool = ChunkPool::new(1024, 10);
-        
+
         assert_eq!(pool.pool_size(), 0);
-        
+
         let buf1 = pool.acquire();
         assert_eq!(buf1.len(), 1024);
         assert_eq!(pool.pool_size(), 0);
-        
+
         pool.release(buf1);
         assert_eq!(pool.pool_size(), 1);
-        
+
         let buf2 = pool.acquire();
         assert_eq!(buf2.len(), 1024);
         assert_eq!(pool.pool_size(), 0);
@@ -76,15 +78,15 @@ mod tests {
     #[test]
     fn test_max_pool_size() {
         let mut pool = ChunkPool::new(1024, 2);
-        
+
         let buf1 = pool.acquire();
         let buf2 = pool.acquire();
         let buf3 = pool.acquire();
-        
+
         pool.release(buf1);
         pool.release(buf2);
         pool.release(buf3); // Should be dropped, not added to pool
-        
+
         assert_eq!(pool.pool_size(), 2);
     }
 

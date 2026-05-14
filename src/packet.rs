@@ -1,5 +1,5 @@
-use wasm_bindgen::prelude::*;
 use crate::crc32::calculate_crc32;
+use wasm_bindgen::prelude::*;
 
 const HEADER_SIZE: usize = 22;
 
@@ -31,9 +31,9 @@ impl PacketEncoder {
     pub fn encode(&mut self, data: &[u8]) -> Vec<u8> {
         let data_len = data.len() as u32;
         let checksum = calculate_crc32(data);
-        
+
         let mut packet = vec![0u8; HEADER_SIZE + data.len()];
-        
+
         // Header: Little Endian
         // [0-1] FileIndex (u16)
         packet[0..2].copy_from_slice(&0u16.to_le_bytes());
@@ -47,37 +47,41 @@ impl PacketEncoder {
         packet[18..22].copy_from_slice(&checksum.to_le_bytes());
         // [22..] Data
         packet[HEADER_SIZE..].copy_from_slice(data);
-        
+
         self.sequence += 1;
         self.total_bytes_sent += data_len as u64;
-        
+
         packet
     }
 
     pub fn encode_with_file_index(&mut self, data: &[u8], file_index: u16) -> Vec<u8> {
         let data_len = data.len() as u32;
         let checksum = calculate_crc32(data);
-        
+
         let mut packet = vec![0u8; HEADER_SIZE + data.len()];
-        
+
         packet[0..2].copy_from_slice(&file_index.to_le_bytes());
         packet[2..6].copy_from_slice(&self.sequence.to_le_bytes());
         packet[6..14].copy_from_slice(&self.total_bytes_sent.to_le_bytes());
         packet[14..18].copy_from_slice(&data_len.to_le_bytes());
         packet[18..22].copy_from_slice(&checksum.to_le_bytes());
         packet[HEADER_SIZE..].copy_from_slice(data);
-        
+
         self.sequence += 1;
         self.total_bytes_sent += data_len as u64;
-        
+
         packet
     }
 
     #[wasm_bindgen(getter)]
-    pub fn sequence(&self) -> u32 { self.sequence }
+    pub fn sequence(&self) -> u32 {
+        self.sequence
+    }
 
     #[wasm_bindgen(getter)]
-    pub fn total_bytes_sent(&self) -> u64 { self.total_bytes_sent }
+    pub fn total_bytes_sent(&self) -> u64 {
+        self.total_bytes_sent
+    }
 
     pub fn reset(&mut self) {
         self.sequence = 0;
@@ -97,7 +101,9 @@ pub struct PacketDecoder;
 #[wasm_bindgen]
 impl PacketDecoder {
     #[wasm_bindgen(constructor)]
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     pub fn parse_header(packet: &[u8]) -> Option<PacketHeader> {
         if packet.len() < HEADER_SIZE {
@@ -108,8 +114,8 @@ impl PacketDecoder {
             file_index: u16::from_le_bytes([packet[0], packet[1]]),
             chunk_index: u32::from_le_bytes([packet[2], packet[3], packet[4], packet[5]]),
             offset: u64::from_le_bytes([
-                packet[6], packet[7], packet[8], packet[9],
-                packet[10], packet[11], packet[12], packet[13],
+                packet[6], packet[7], packet[8], packet[9], packet[10], packet[11], packet[12],
+                packet[13],
             ]),
             length: u32::from_le_bytes([packet[14], packet[15], packet[16], packet[17]]),
             checksum: u32::from_le_bytes([packet[18], packet[19], packet[20], packet[21]]),
@@ -122,7 +128,8 @@ impl PacketDecoder {
         }
 
         let length = u32::from_le_bytes([packet[14], packet[15], packet[16], packet[17]]) as usize;
-        let expected_checksum = u32::from_le_bytes([packet[18], packet[19], packet[20], packet[21]]);
+        let expected_checksum =
+            u32::from_le_bytes([packet[18], packet[19], packet[20], packet[21]]);
 
         if packet.len() != HEADER_SIZE + length {
             return false;
@@ -163,17 +170,17 @@ mod tests {
     fn test_encode_decode_roundtrip() {
         let mut encoder = PacketEncoder::new();
         let data = b"Hello, PonsWarp!";
-        
+
         let packet = encoder.encode(data);
-        
+
         assert!(PacketDecoder::verify(&packet));
-        
+
         let header = PacketDecoder::parse_header(&packet).unwrap();
         assert_eq!(header.file_index, 0);
         assert_eq!(header.chunk_index, 0);
         assert_eq!(header.offset, 0);
         assert_eq!(header.length, data.len() as u32);
-        
+
         let extracted = PacketDecoder::extract_data(&packet);
         assert_eq!(extracted, data);
     }
@@ -181,10 +188,10 @@ mod tests {
     #[test]
     fn test_sequence_increment() {
         let mut encoder = PacketEncoder::new();
-        
+
         encoder.encode(b"chunk1");
         assert_eq!(encoder.sequence(), 1);
-        
+
         encoder.encode(b"chunk2");
         assert_eq!(encoder.sequence(), 2);
     }
@@ -193,10 +200,10 @@ mod tests {
     fn test_corrupted_packet() {
         let mut encoder = PacketEncoder::new();
         let mut packet = encoder.encode(b"test data");
-        
+
         // Corrupt the data
         packet[HEADER_SIZE] ^= 0xFF;
-        
+
         assert!(!PacketDecoder::verify(&packet));
     }
 }

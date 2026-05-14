@@ -1,5 +1,5 @@
 //! 파일 시그니처 감지
-//! 
+//!
 //! 파일 매직 바이트를 분석하여 MIME 타입을 정확하게 감지합니다.
 
 use wasm_bindgen::prelude::*;
@@ -14,69 +14,285 @@ struct Signature {
 
 const SIGNATURES: &[Signature] = &[
     // 이미지
-    Signature { magic: b"\x89PNG\r\n\x1a\n", offset: 0, mime: "image/png", extension: "png" },
-    Signature { magic: b"\xff\xd8\xff", offset: 0, mime: "image/jpeg", extension: "jpg" },
-    Signature { magic: b"GIF87a", offset: 0, mime: "image/gif", extension: "gif" },
-    Signature { magic: b"GIF89a", offset: 0, mime: "image/gif", extension: "gif" },
-    Signature { magic: b"RIFF", offset: 0, mime: "image/webp", extension: "webp" },
-    Signature { magic: b"BM", offset: 0, mime: "image/bmp", extension: "bmp" },
-    Signature { magic: b"\x00\x00\x01\x00", offset: 0, mime: "image/x-icon", extension: "ico" },
-    Signature { magic: b"II*\x00", offset: 0, mime: "image/tiff", extension: "tiff" },
-    Signature { magic: b"MM\x00*", offset: 0, mime: "image/tiff", extension: "tiff" },
-    
+    Signature {
+        magic: b"\x89PNG\r\n\x1a\n",
+        offset: 0,
+        mime: "image/png",
+        extension: "png",
+    },
+    Signature {
+        magic: b"\xff\xd8\xff",
+        offset: 0,
+        mime: "image/jpeg",
+        extension: "jpg",
+    },
+    Signature {
+        magic: b"GIF87a",
+        offset: 0,
+        mime: "image/gif",
+        extension: "gif",
+    },
+    Signature {
+        magic: b"GIF89a",
+        offset: 0,
+        mime: "image/gif",
+        extension: "gif",
+    },
+    Signature {
+        magic: b"RIFF",
+        offset: 0,
+        mime: "image/webp",
+        extension: "webp",
+    },
+    Signature {
+        magic: b"BM",
+        offset: 0,
+        mime: "image/bmp",
+        extension: "bmp",
+    },
+    Signature {
+        magic: b"\x00\x00\x01\x00",
+        offset: 0,
+        mime: "image/x-icon",
+        extension: "ico",
+    },
+    Signature {
+        magic: b"II*\x00",
+        offset: 0,
+        mime: "image/tiff",
+        extension: "tiff",
+    },
+    Signature {
+        magic: b"MM\x00*",
+        offset: 0,
+        mime: "image/tiff",
+        extension: "tiff",
+    },
     // 비디오
-    Signature { magic: b"\x00\x00\x00\x1cftyp", offset: 0, mime: "video/mp4", extension: "mp4" },
-    Signature { magic: b"\x00\x00\x00\x20ftyp", offset: 0, mime: "video/mp4", extension: "mp4" },
-    Signature { magic: b"ftyp", offset: 4, mime: "video/mp4", extension: "mp4" },
-    Signature { magic: b"\x1aE\xdf\xa3", offset: 0, mime: "video/webm", extension: "webm" },
-    Signature { magic: b"\x00\x00\x00\x14ftypqt", offset: 0, mime: "video/quicktime", extension: "mov" },
-    Signature { magic: b"FLV\x01", offset: 0, mime: "video/x-flv", extension: "flv" },
-    
+    Signature {
+        magic: b"\x00\x00\x00\x1cftyp",
+        offset: 0,
+        mime: "video/mp4",
+        extension: "mp4",
+    },
+    Signature {
+        magic: b"\x00\x00\x00\x20ftyp",
+        offset: 0,
+        mime: "video/mp4",
+        extension: "mp4",
+    },
+    Signature {
+        magic: b"ftyp",
+        offset: 4,
+        mime: "video/mp4",
+        extension: "mp4",
+    },
+    Signature {
+        magic: b"\x1aE\xdf\xa3",
+        offset: 0,
+        mime: "video/webm",
+        extension: "webm",
+    },
+    Signature {
+        magic: b"\x00\x00\x00\x14ftypqt",
+        offset: 0,
+        mime: "video/quicktime",
+        extension: "mov",
+    },
+    Signature {
+        magic: b"FLV\x01",
+        offset: 0,
+        mime: "video/x-flv",
+        extension: "flv",
+    },
     // 오디오
-    Signature { magic: b"ID3", offset: 0, mime: "audio/mpeg", extension: "mp3" },
-    Signature { magic: b"\xff\xfb", offset: 0, mime: "audio/mpeg", extension: "mp3" },
-    Signature { magic: b"\xff\xfa", offset: 0, mime: "audio/mpeg", extension: "mp3" },
-    Signature { magic: b"OggS", offset: 0, mime: "audio/ogg", extension: "ogg" },
-    Signature { magic: b"fLaC", offset: 0, mime: "audio/flac", extension: "flac" },
-    Signature { magic: b"FORM", offset: 0, mime: "audio/aiff", extension: "aiff" },
-    
+    Signature {
+        magic: b"ID3",
+        offset: 0,
+        mime: "audio/mpeg",
+        extension: "mp3",
+    },
+    Signature {
+        magic: b"\xff\xfb",
+        offset: 0,
+        mime: "audio/mpeg",
+        extension: "mp3",
+    },
+    Signature {
+        magic: b"\xff\xfa",
+        offset: 0,
+        mime: "audio/mpeg",
+        extension: "mp3",
+    },
+    Signature {
+        magic: b"OggS",
+        offset: 0,
+        mime: "audio/ogg",
+        extension: "ogg",
+    },
+    Signature {
+        magic: b"fLaC",
+        offset: 0,
+        mime: "audio/flac",
+        extension: "flac",
+    },
+    Signature {
+        magic: b"FORM",
+        offset: 0,
+        mime: "audio/aiff",
+        extension: "aiff",
+    },
     // 압축 파일
-    Signature { magic: b"PK\x03\x04", offset: 0, mime: "application/zip", extension: "zip" },
-    Signature { magic: b"PK\x05\x06", offset: 0, mime: "application/zip", extension: "zip" },
-    Signature { magic: b"Rar!\x1a\x07", offset: 0, mime: "application/x-rar-compressed", extension: "rar" },
-    Signature { magic: b"\x1f\x8b\x08", offset: 0, mime: "application/gzip", extension: "gz" },
-    Signature { magic: b"BZh", offset: 0, mime: "application/x-bzip2", extension: "bz2" },
-    Signature { magic: b"\xfd7zXZ\x00", offset: 0, mime: "application/x-xz", extension: "xz" },
-    Signature { magic: b"7z\xbc\xaf'\x1c", offset: 0, mime: "application/x-7z-compressed", extension: "7z" },
-    Signature { magic: b"\x28\xb5\x2f\xfd", offset: 0, mime: "application/zstd", extension: "zst" },
-    
+    Signature {
+        magic: b"PK\x03\x04",
+        offset: 0,
+        mime: "application/zip",
+        extension: "zip",
+    },
+    Signature {
+        magic: b"PK\x05\x06",
+        offset: 0,
+        mime: "application/zip",
+        extension: "zip",
+    },
+    Signature {
+        magic: b"Rar!\x1a\x07",
+        offset: 0,
+        mime: "application/x-rar-compressed",
+        extension: "rar",
+    },
+    Signature {
+        magic: b"\x1f\x8b\x08",
+        offset: 0,
+        mime: "application/gzip",
+        extension: "gz",
+    },
+    Signature {
+        magic: b"BZh",
+        offset: 0,
+        mime: "application/x-bzip2",
+        extension: "bz2",
+    },
+    Signature {
+        magic: b"\xfd7zXZ\x00",
+        offset: 0,
+        mime: "application/x-xz",
+        extension: "xz",
+    },
+    Signature {
+        magic: b"7z\xbc\xaf'\x1c",
+        offset: 0,
+        mime: "application/x-7z-compressed",
+        extension: "7z",
+    },
+    Signature {
+        magic: b"\x28\xb5\x2f\xfd",
+        offset: 0,
+        mime: "application/zstd",
+        extension: "zst",
+    },
     // 문서
-    Signature { magic: b"%PDF", offset: 0, mime: "application/pdf", extension: "pdf" },
-    Signature { magic: b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", offset: 0, mime: "application/msword", extension: "doc" },
-    Signature { magic: b"{\rtf", offset: 0, mime: "application/rtf", extension: "rtf" },
-    
+    Signature {
+        magic: b"%PDF",
+        offset: 0,
+        mime: "application/pdf",
+        extension: "pdf",
+    },
+    Signature {
+        magic: b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+        offset: 0,
+        mime: "application/msword",
+        extension: "doc",
+    },
+    Signature {
+        magic: b"{\rtf",
+        offset: 0,
+        mime: "application/rtf",
+        extension: "rtf",
+    },
     // 실행 파일
-    Signature { magic: b"MZ", offset: 0, mime: "application/x-msdownload", extension: "exe" },
-    Signature { magic: b"\x7fELF", offset: 0, mime: "application/x-executable", extension: "elf" },
-    Signature { magic: b"\xca\xfe\xba\xbe", offset: 0, mime: "application/x-mach-binary", extension: "macho" },
-    
+    Signature {
+        magic: b"MZ",
+        offset: 0,
+        mime: "application/x-msdownload",
+        extension: "exe",
+    },
+    Signature {
+        magic: b"\x7fELF",
+        offset: 0,
+        mime: "application/x-executable",
+        extension: "elf",
+    },
+    Signature {
+        magic: b"\xca\xfe\xba\xbe",
+        offset: 0,
+        mime: "application/x-mach-binary",
+        extension: "macho",
+    },
     // 웹
-    Signature { magic: b"<!DOCTYPE html", offset: 0, mime: "text/html", extension: "html" },
-    Signature { magic: b"<html", offset: 0, mime: "text/html", extension: "html" },
-    Signature { magic: b"<?xml", offset: 0, mime: "application/xml", extension: "xml" },
-    Signature { magic: b"<svg", offset: 0, mime: "image/svg+xml", extension: "svg" },
-    
+    Signature {
+        magic: b"<!DOCTYPE html",
+        offset: 0,
+        mime: "text/html",
+        extension: "html",
+    },
+    Signature {
+        magic: b"<html",
+        offset: 0,
+        mime: "text/html",
+        extension: "html",
+    },
+    Signature {
+        magic: b"<?xml",
+        offset: 0,
+        mime: "application/xml",
+        extension: "xml",
+    },
+    Signature {
+        magic: b"<svg",
+        offset: 0,
+        mime: "image/svg+xml",
+        extension: "svg",
+    },
     // 폰트
-    Signature { magic: b"wOFF", offset: 0, mime: "font/woff", extension: "woff" },
-    Signature { magic: b"wOF2", offset: 0, mime: "font/woff2", extension: "woff2" },
-    Signature { magic: b"\x00\x01\x00\x00", offset: 0, mime: "font/ttf", extension: "ttf" },
-    Signature { magic: b"OTTO", offset: 0, mime: "font/otf", extension: "otf" },
-    
+    Signature {
+        magic: b"wOFF",
+        offset: 0,
+        mime: "font/woff",
+        extension: "woff",
+    },
+    Signature {
+        magic: b"wOF2",
+        offset: 0,
+        mime: "font/woff2",
+        extension: "woff2",
+    },
+    Signature {
+        magic: b"\x00\x01\x00\x00",
+        offset: 0,
+        mime: "font/ttf",
+        extension: "ttf",
+    },
+    Signature {
+        magic: b"OTTO",
+        offset: 0,
+        mime: "font/otf",
+        extension: "otf",
+    },
     // 데이터
-    Signature { magic: b"SQLite format 3", offset: 0, mime: "application/x-sqlite3", extension: "sqlite" },
-    
+    Signature {
+        magic: b"SQLite format 3",
+        offset: 0,
+        mime: "application/x-sqlite3",
+        extension: "sqlite",
+    },
     // WASM
-    Signature { magic: b"\x00asm", offset: 0, mime: "application/wasm", extension: "wasm" },
+    Signature {
+        magic: b"\x00asm",
+        offset: 0,
+        mime: "application/wasm",
+        extension: "wasm",
+    },
 ];
 
 /// 파일 타입 감지 결과
@@ -158,25 +374,28 @@ impl FileSignatureDetector {
     fn is_likely_text(&self, data: &[u8]) -> bool {
         let sample_size = data.len().min(512);
         let sample = &data[..sample_size];
-        
+
         let mut control = 0;
-        
+
         for &byte in sample {
             match byte {
                 0x09 | 0x0a | 0x0d | 0x20..=0x7e => {} // printable
-                0x00 => return false, // NULL 바이트 = 바이너리
+                0x00 => return false,                  // NULL 바이트 = 바이너리
                 0x01..=0x08 | 0x0b | 0x0c | 0x0e..=0x1f => control += 1,
                 0x80..=0xff => {} // UTF-8 멀티바이트
                 _ => {}
             }
         }
-        
+
         // 제어 문자가 5% 미만이면 텍스트로 간주
         control * 20 < sample_size
     }
 
     fn trim_whitespace<'a>(&self, data: &'a [u8]) -> &'a [u8] {
-        let start = data.iter().position(|&b| !b.is_ascii_whitespace()).unwrap_or(data.len());
+        let start = data
+            .iter()
+            .position(|&b| !b.is_ascii_whitespace())
+            .unwrap_or(data.len());
         &data[start..]
     }
 }
